@@ -336,4 +336,17 @@ fn state_persists_across_canister_upgrade() {
     );
     assert_eq!(pending_after_upgrade.items.len(), 1);
     assert_eq!(pending_after_upgrade.items[0].request_id, submit.request_id);
+
+    let approve_after_upgrade: ApiResult<RequestStatus> = update_call(
+        &pic,
+        canister_id,
+        approver,
+        "submit_request_approval",
+        encode_args((submit.request_id.clone(), ApprovalDecision::Approve))
+            .expect("approval args should encode"),
+    );
+    assert_eq!(
+        approve_after_upgrade.expect("approval should work after upgrade"),
+        RequestStatus::Approved
+    );
 }

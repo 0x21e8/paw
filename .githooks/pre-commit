@@ -15,4 +15,53 @@ cargo clippy --all-targets --all-features -- -D warnings
 echo "pre-commit: running cargo test --all-targets --all-features"
 cargo test --all-targets --all-features
 
+has_integration_tests=false
+if [ -d tests ] && ls tests/*.rs >/dev/null 2>&1; then
+  has_integration_tests=true
+fi
+
+if [ "$has_integration_tests" = true ]; then
+  resolve_pocket_ic_bin() {
+    if [ -n "${POCKET_IC_BIN:-}" ] && [ -x "${POCKET_IC_BIN}" ]; then
+      printf "%s" "${POCKET_IC_BIN}"
+      return 0
+    fi
+
+    if command -v pocket-ic >/dev/null 2>&1; then
+      command -v pocket-ic
+      return 0
+    fi
+
+    local candidates=()
+    candidates+=("/tmp/icp-home/pkg/network-launcher")
+    candidates+=("${ICP_HOME:-$HOME/Library/Application Support/org.dfinity.icp-cli}/pkg/network-launcher")
+
+    local base
+    local found
+    for base in "${candidates[@]}"; do
+      if [ -d "$base" ]; then
+        found="$(find "$base" -type f -name pocket-ic 2>/dev/null | head -n 1 || true)"
+        if [ -n "$found" ] && [ -x "$found" ]; then
+          printf "%s" "$found"
+          return 0
+        fi
+      fi
+    done
+
+    return 1
+  }
+
+  pocket_ic_bin="$(resolve_pocket_ic_bin || true)"
+  if [ -z "${pocket_ic_bin}" ]; then
+    echo "pre-commit: integration tests found, but PocketIC binary is not available." >&2
+    echo "pre-commit: set POCKET_IC_BIN or install/initialize icp-cli so pocket-ic is present." >&2
+    exit 1
+  fi
+
+  echo "pre-commit: running integration tests with PocketIC (${pocket_ic_bin})"
+  POCKET_IC_BIN="${pocket_ic_bin}" cargo test --tests -- --nocapture
+else
+  echo "pre-commit: no integration tests in ./tests; skipping PocketIC integration step"
+fi
+
 echo "pre-commit: all checks passed"

@@ -1,0 +1,172 @@
+use candid::{CandidType, Principal};
+use serde::{Deserialize, Serialize};
+
+use crate::domain::audit::ReasonCode;
+use crate::domain::policy::{PolicyDecision, PolicyExplain};
+
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+pub enum RequestStatus {
+    Created,
+    PendingApproval,
+    Approved,
+    Rejected,
+    Failed,
+}
+
+impl RequestStatus {
+    pub fn as_reason_fragment(&self) -> &'static str {
+        match self {
+            Self::Created => "created",
+            Self::PendingApproval => "pending_approval",
+            Self::Approved => "approved",
+            Self::Rejected => "rejected",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct RequestIntent {
+    pub method: String,
+    pub to: String,
+    pub amount: u128,
+}
+
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct AgentWalletRequest {
+    pub id: String,
+    pub agent_principal: Principal,
+    pub chain: String,
+    pub intent: RequestIntent,
+    pub explanation: String,
+    pub dedup_key: Option<String>,
+    pub status: RequestStatus,
+    pub policy_decision: PolicyDecision,
+    pub policy_explain: PolicyExplain,
+    pub created_at_ns: u64,
+    pub updated_at_ns: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TransitionError {
+    pub from: RequestStatus,
+    pub to: RequestStatus,
+    pub reason_code: String,
+}
+
+impl AgentWalletRequest {
+    pub fn transition_to(
+        &mut self,
+        target_status: RequestStatus,
+        updated_at_ns: u64,
+    ) -> Result<(), TransitionError> {
+        if !is_valid_transition(&self.status, &target_status) {
+            let reason_code = ReasonCode::invalid_transition(&self.status, &target_status);
+            return Err(TransitionError {
+                from: self.status.clone(),
+                to: target_status,
+                reason_code,
+            });
+        }
+
+        self.status = target_status;
+        self.updated_at_ns = updated_at_ns;
+        Ok(())
+    }
+}
+
+pub fn is_valid_transition(from: &RequestStatus, to: &RequestStatus) -> bool {
+    matches!(
+        (from, to),
+        (RequestStatus::Created, RequestStatus::Approved)
+            | (RequestStatus::Created, RequestStatus::PendingApproval)
+            | (RequestStatus::Created, RequestStatus::Rejected)
+            | (RequestStatus::PendingApproval, RequestStatus::Approved)
+            | (RequestStatus::PendingApproval, RequestStatus::Rejected)
+            | (RequestStatus::Approved, RequestStatus::Failed)
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use candid::Principal;
+
+    use crate::domain::policy::{PolicyDecision, PolicyExplain};
+
+    use super::{is_valid_transition, AgentWalletRequest, RequestIntent, RequestStatus};
+
+    fn sample_request(status: RequestStatus) -> AgentWalletRequest {
+        AgentWalletRequest {
+            id: "req-00000000000000000001".to_string(),
+            agent_principal: Principal::anonymous(),
+            chain: "evm:8453".to_string(),
+            intent: RequestIntent {
+                method: "eth_sendTransaction".to_string(),
+                to: "0x1111111111111111111111111111111111111111".to_string(),
+                amount: 10,
+            },
+            explanation: "test".to_string(),
+            dedup_key: None,
+            status,
+            policy_decision: PolicyDecision::AutoApprove,
+            policy_explain: PolicyExplain {
+                decision: PolicyDecision::AutoApprove,
+                matched_rules: vec!["allow".to_string()],
+                failed_conditions: vec![],
+                reason_code: "policy_rule_allow::allow".to_string(),
+            },
+            created_at_ns: 1,
+            updated_at_ns: 1,
+        }
+    }
+
+    #[test]
+    fn valid_transitions_succeed() {
+        let transitions = vec![
+            (RequestStatus::Created, RequestStatus::Approved),
+            (RequestStatus::Created, RequestStatus::PendingApproval),
+            (RequestStatus::Created, RequestStatus::Rejected),
+            (RequestStatus::PendingApproval, RequestStatus::Approved),
+            (RequestStatus::PendingApproval, RequestStatus::Rejected),
+            (RequestStatus::Approved, RequestStatus::Failed),
+        ];
+
+        for (from, to) in transitions {
+            assert!(is_valid_transition(&from, &to));
+            let mut request = sample_request(from);
+            request
+                .transition_to(to.clone(), 2)
+                .expect("transition should be valid");
+            assert_eq!(request.status, to);
+            assert_eq!(request.updated_at_ns, 2);
+        }
+    }
+
+    #[test]
+    fn illegal_transitions_fail_with_invalid_transition_reason() {
+        let mut request = sample_request(RequestStatus::Created);
+        let err = request
+            .transition_to(RequestStatus::Failed, 2)
+            .expect_err("transition should fail");
+
+        assert_eq!(err.reason_code, "invalid_transition::created_failed");
+    }
+
+    #[test]
+    fn terminal_statuses_cannot_transition_further_in_v1() {
+        for terminal_status in [RequestStatus::Rejected, RequestStatus::Failed] {
+            let mut request = sample_request(terminal_status.clone());
+            let err = request
+                .transition_to(RequestStatus::Approved, 2)
+                .expect_err("terminal transitions must fail");
+
+            assert_eq!(
+                err.reason_code,
+                format!(
+                    "invalid_transition::{}_approved",
+                    terminal_status.as_reason_fragment()
+                )
+            );
+        }
+    }
+}

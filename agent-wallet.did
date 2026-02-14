@@ -1,3 +1,129 @@
-service : {
-  greet : (name : text) -> (text) query
+type ApiError = record {
+  reason_code : text;
+  message : text;
+};
+
+type ApprovalDecision = variant {
+  Approve;
+  Reject;
+};
+
+type AuditEvent = record {
+  request_id : text;
+  event_type : AuditEventType;
+  from_status : opt RequestStatus;
+  to_status : opt RequestStatus;
+  reason_code : text;
+  actor : principal;
+  timestamp_ns : nat64;
+};
+
+type AuditEventType = variant {
+  RequestCreated;
+  StatusTransition;
+  TransitionRejected;
+  AuthorizationRejected;
+};
+
+type GetRequestResponse = record {
+  request : AgentWalletRequest;
+  audit_events : vec AuditEvent;
+};
+
+type InitArgs = record {
+  approvers : vec principal;
+};
+
+type ListPendingApprovalsResponse = record {
+  items : vec PendingApprovalItem;
+  total : nat64;
+};
+
+type PendingApprovalItem = record {
+  request_id : text;
+  agent_principal : principal;
+  created_at_ns : nat64;
+  updated_at_ns : nat64;
+};
+
+type PolicyDecision = variant {
+  AutoApprove;
+  Escalate;
+  Deny;
+};
+
+type PolicyExplain = record {
+  decision : PolicyDecision;
+  matched_rules : vec text;
+  failed_conditions : vec text;
+  reason_code : text;
+};
+
+type RequestIntent = record {
+  method : text;
+  to : text;
+  amount : nat;
+};
+
+type RequestStatus = variant {
+  Created;
+  PendingApproval;
+  Approved;
+  Rejected;
+  Failed;
+};
+
+type AgentWalletRequest = record {
+  id : text;
+  agent_principal : principal;
+  chain : text;
+  intent : RequestIntent;
+  explanation : text;
+  dedup_key : opt text;
+  status : RequestStatus;
+  policy_decision : PolicyDecision;
+  policy_explain : PolicyExplain;
+  created_at_ns : nat64;
+  updated_at_ns : nat64;
+};
+
+type PaginationInput = record {
+  offset : opt nat64;
+  limit : opt nat64;
+};
+
+type SubmitAgentWalletRequestInput = record {
+  chain : text;
+  intent : RequestIntent;
+  explanation : text;
+  dedup_key : opt text;
+};
+
+type SubmitAgentWalletRequestResponse = record {
+  request_id : text;
+  status : RequestStatus;
+  policy_decision : PolicyDecision;
+  policy_explain : PolicyExplain;
+};
+
+type SubmitAgentWalletRequestResult = variant {
+  Ok : SubmitAgentWalletRequestResponse;
+  Err : ApiError;
+};
+
+type SubmitRequestApprovalResult = variant {
+  Ok : RequestStatus;
+  Err : ApiError;
+};
+
+type GetRequestResult = variant {
+  Ok : GetRequestResponse;
+  Err : ApiError;
+};
+
+service : (InitArgs) -> {
+  submit_agent_wallet_request : (SubmitAgentWalletRequestInput) -> (SubmitAgentWalletRequestResult);
+  submit_request_approval : (text, ApprovalDecision) -> (SubmitRequestApprovalResult);
+  get_request : (text) -> (GetRequestResult) query;
+  list_pending_approvals : (opt PaginationInput) -> (ListPendingApprovalsResponse) query;
 }

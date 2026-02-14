@@ -73,11 +73,31 @@ type RequestStatus = variant {
   Created;
   PendingApproval;
   Approved;
+  SignedPaymentPayload;
+  SubmittedWithPaymentHeader;
+  PaidAndDelivered;
+  PaymentFailed;
   Processing;
   Confirmed;
   Cancelled;
   Rejected;
   Failed;
+};
+
+type X402RetryArtifacts = record {
+  payment_required_header : opt text;
+  payment_header : opt text;
+  payment_response : opt text;
+};
+
+type X402PaymentContext = record {
+  resource_origin : text;
+  network : text;
+  asset : text;
+  pay_to : text;
+  amount : nat;
+  facilitator_url : text;
+  retry_artifacts : X402RetryArtifacts;
 };
 
 type AgentWalletRequest = record {
@@ -95,6 +115,7 @@ type AgentWalletRequest = record {
   terminal_block_number : opt nat64;
   terminal_reason : opt text;
   spend_hold_released_at_ns : opt nat64;
+  x402_payment : opt X402PaymentContext;
   created_at_ns : nat64;
   updated_at_ns : nat64;
 };
@@ -147,6 +168,51 @@ type SubmitTxFinalityCallbackInput = record {
   reason : opt text;
 };
 
+type SubmitX402PaymentRequestInput = record {
+  resource_origin : text;
+  payment_required_header : text;
+  facilitator_url : text;
+  explanation : text;
+  dedup_key : opt text;
+};
+
+type X402CapabilityInput = record {
+  scheme : text;
+  network : text;
+};
+
+type BuildX402PaymentHeaderInput = record {
+  request_id : text;
+  facilitator_url : text;
+  supported_capabilities : vec X402CapabilityInput;
+  nonce : text;
+};
+
+type BuildX402PaymentHeaderResponse = record {
+  request_id : text;
+  status : RequestStatus;
+  payment_header : text;
+};
+
+type X402PaymentResult = variant {
+  PaidAndDelivered;
+  PaymentFailed;
+};
+
+type X402PaymentFailureSource = variant {
+  Facilitator;
+  ProtectedResource;
+};
+
+type SubmitX402PaymentResultInput = record {
+  request_id : text;
+  result : X402PaymentResult;
+  payment_response : opt text;
+  failure_source : opt X402PaymentFailureSource;
+  failure_detail : opt text;
+  submission_id : text;
+};
+
 type SubmitAgentWalletRequestResult = variant {
   Ok : SubmitAgentWalletRequestResponse;
   Err : ApiError;
@@ -167,10 +233,18 @@ type GetSignedPayloadResult = variant {
   Err : ApiError;
 };
 
+type BuildX402PaymentHeaderResult = variant {
+  Ok : BuildX402PaymentHeaderResponse;
+  Err : ApiError;
+};
+
 service : (InitArgs) -> {
   submit_agent_wallet_request : (SubmitAgentWalletRequestInput) -> (SubmitAgentWalletRequestResult);
+  submit_x402_payment_request : (SubmitX402PaymentRequestInput) -> (SubmitAgentWalletRequestResult);
   submit_request_approval : (text, ApprovalDecision) -> (SubmitRequestApprovalResult);
   get_signed_payload : (text) -> (GetSignedPayloadResult);
+  build_x402_payment_header : (BuildX402PaymentHeaderInput) -> (BuildX402PaymentHeaderResult);
+  submit_x402_payment_result : (SubmitX402PaymentResultInput) -> (SubmitRequestApprovalResult);
   submit_tx_hash_callback : (SubmitTxHashCallbackInput) -> (SubmitRequestApprovalResult);
   submit_tx_finality_callback : (SubmitTxFinalityCallbackInput) -> (SubmitRequestApprovalResult);
   get_request : (text) -> (GetRequestResult) query;

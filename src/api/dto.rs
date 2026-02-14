@@ -90,3 +90,55 @@ pub struct SubmitTxFinalityCallbackInput {
     pub block_number: Option<u64>,
     pub reason: Option<String>,
 }
+
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct SubmitX402PaymentRequestInput {
+    pub resource_origin: String,
+    pub payment_required_header: String,
+    pub facilitator_url: String,
+    pub explanation: String,
+    pub dedup_key: Option<String>,
+}
+
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct X402CapabilityInput {
+    pub scheme: String,
+    pub network: String,
+}
+
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct BuildX402PaymentHeaderInput {
+    pub request_id: String,
+    pub facilitator_url: String,
+    pub supported_capabilities: Vec<X402CapabilityInput>,
+    pub nonce: String,
+}
+
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct BuildX402PaymentHeaderResponse {
+    pub request_id: String,
+    pub status: RequestStatus,
+    pub payment_header: String,
+}
+
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub enum X402PaymentResult {
+    PaidAndDelivered,
+    PaymentFailed,
+}
+
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub enum X402PaymentFailureSource {
+    Facilitator,
+    ProtectedResource,
+}
+
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct SubmitX402PaymentResultInput {
+    pub request_id: String,
+    pub result: X402PaymentResult,
+    pub payment_response: Option<String>,
+    pub failure_source: Option<X402PaymentFailureSource>,
+    pub failure_detail: Option<String>,
+    pub submission_id: String,
+}

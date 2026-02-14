@@ -22,6 +22,7 @@ const MEMORY_ID_REQUEST_COUNTER: MemoryId = MemoryId::new(4);
 const MEMORY_ID_DEDUP_INDEX: MemoryId = MemoryId::new(5);
 const MEMORY_ID_TX_HASH_INDEX: MemoryId = MemoryId::new(6);
 const MEMORY_ID_SPEND_HOLDS: MemoryId = MemoryId::new(7);
+const MEMORY_ID_X402_RESULT_INDEX: MemoryId = MemoryId::new(8);
 
 #[derive(CandidType, Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 struct AuditTrail {
@@ -119,6 +120,10 @@ thread_local! {
 
     static SPEND_HOLDS: RefCell<StableBTreeMap<String, SpendHold, Memory>> = RefCell::new(
         StableBTreeMap::init(memory(MEMORY_ID_SPEND_HOLDS))
+    );
+
+    static X402_RESULT_INDEX: RefCell<StableBTreeMap<String, String, Memory>> = RefCell::new(
+        StableBTreeMap::init(memory(MEMORY_ID_X402_RESULT_INDEX))
     );
 }
 
@@ -299,6 +304,20 @@ pub fn get_spend_hold(request_id: &str) -> Option<SpendHold> {
     SPEND_HOLDS.with(|spend_holds| spend_holds.borrow().get(&request_id.to_string()))
 }
 
+pub fn record_x402_result_submission(submission_id: &str, request_id: &str) -> Result<(), String> {
+    X402_RESULT_INDEX.with(|result_index| {
+        let mut result_index = result_index.borrow_mut();
+        let submission_key = submission_id.to_string();
+        match result_index.get(&submission_key) {
+            Some(existing_request_id) => Err(existing_request_id.to_string()),
+            None => {
+                result_index.insert(submission_key, request_id.to_string());
+                Ok(())
+            }
+        }
+    })
+}
+
 #[cfg(test)]
 pub fn reset_for_tests(approvers: Vec<Principal>) {
     REQUESTS.with(|requests| requests.borrow_mut().clear_new());
@@ -308,6 +327,7 @@ pub fn reset_for_tests(approvers: Vec<Principal>) {
     DEDUP_INDEX.with(|dedup_index| dedup_index.borrow_mut().clear_new());
     TX_HASH_INDEX.with(|tx_hash_index| tx_hash_index.borrow_mut().clear_new());
     SPEND_HOLDS.with(|spend_holds| spend_holds.borrow_mut().clear_new());
+    X402_RESULT_INDEX.with(|result_index| result_index.borrow_mut().clear_new());
 
     REQUEST_COUNTER.with(|counter| {
         counter.borrow_mut().set(0);

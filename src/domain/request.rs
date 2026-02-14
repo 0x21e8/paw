@@ -10,6 +10,10 @@ pub enum RequestStatus {
     Created,
     PendingApproval,
     Approved,
+    SignedPaymentPayload,
+    SubmittedWithPaymentHeader,
+    PaidAndDelivered,
+    PaymentFailed,
     Processing,
     Confirmed,
     Cancelled,
@@ -23,6 +27,10 @@ impl RequestStatus {
             Self::Created => "created",
             Self::PendingApproval => "pending_approval",
             Self::Approved => "approved",
+            Self::SignedPaymentPayload => "signed_payment_payload",
+            Self::SubmittedWithPaymentHeader => "submitted_with_payment_header",
+            Self::PaidAndDelivered => "paid_and_delivered",
+            Self::PaymentFailed => "payment_failed",
             Self::Processing => "processing",
             Self::Confirmed => "confirmed",
             Self::Cancelled => "cancelled",
@@ -34,7 +42,12 @@ impl RequestStatus {
     pub fn is_terminal(&self) -> bool {
         matches!(
             self,
-            Self::Rejected | Self::Failed | Self::Confirmed | Self::Cancelled
+            Self::Rejected
+                | Self::Failed
+                | Self::Confirmed
+                | Self::Cancelled
+                | Self::PaidAndDelivered
+                | Self::PaymentFailed
         )
     }
 }
@@ -44,6 +57,27 @@ pub struct RequestIntent {
     pub method: String,
     pub to: String,
     pub amount: u128,
+}
+
+#[derive(
+    CandidType, Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord,
+)]
+pub struct X402RetryArtifacts {
+    pub payment_required_header: Option<String>,
+    pub payment_header: Option<String>,
+    pub payment_response: Option<String>,
+}
+
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+pub struct X402PaymentContext {
+    pub resource_origin: String,
+    pub network: String,
+    pub asset: String,
+    pub pay_to: String,
+    pub amount: u128,
+    pub facilitator_url: String,
+    #[serde(default)]
+    pub retry_artifacts: X402RetryArtifacts,
 }
 
 #[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -67,6 +101,8 @@ pub struct AgentWalletRequest {
     pub terminal_reason: Option<String>,
     #[serde(default)]
     pub spend_hold_released_at_ns: Option<u64>,
+    #[serde(default)]
+    pub x402_payment: Option<X402PaymentContext>,
     pub created_at_ns: u64,
     pub updated_at_ns: u64,
 }
@@ -108,9 +144,22 @@ pub fn is_valid_transition(from: &RequestStatus, to: &RequestStatus) -> bool {
             | (RequestStatus::PendingApproval, RequestStatus::Approved)
             | (RequestStatus::PendingApproval, RequestStatus::Rejected)
             | (RequestStatus::Approved, RequestStatus::Processing)
+            | (RequestStatus::Approved, RequestStatus::SignedPaymentPayload)
             | (RequestStatus::Processing, RequestStatus::Confirmed)
             | (RequestStatus::Processing, RequestStatus::Failed)
             | (RequestStatus::Processing, RequestStatus::Cancelled)
+            | (
+                RequestStatus::SignedPaymentPayload,
+                RequestStatus::SubmittedWithPaymentHeader
+            )
+            | (
+                RequestStatus::SubmittedWithPaymentHeader,
+                RequestStatus::PaidAndDelivered
+            )
+            | (
+                RequestStatus::SubmittedWithPaymentHeader,
+                RequestStatus::PaymentFailed
+            )
             | (RequestStatus::Approved, RequestStatus::Failed)
     )
 }
@@ -148,6 +197,7 @@ mod tests {
             terminal_block_number: None,
             terminal_reason: None,
             spend_hold_released_at_ns: None,
+            x402_payment: None,
             created_at_ns: 1,
             updated_at_ns: 1,
         }
@@ -166,6 +216,19 @@ mod tests {
             (RequestStatus::Processing, RequestStatus::Confirmed),
             (RequestStatus::Processing, RequestStatus::Failed),
             (RequestStatus::Processing, RequestStatus::Cancelled),
+            (RequestStatus::Approved, RequestStatus::SignedPaymentPayload),
+            (
+                RequestStatus::SignedPaymentPayload,
+                RequestStatus::SubmittedWithPaymentHeader,
+            ),
+            (
+                RequestStatus::SubmittedWithPaymentHeader,
+                RequestStatus::PaidAndDelivered,
+            ),
+            (
+                RequestStatus::SubmittedWithPaymentHeader,
+                RequestStatus::PaymentFailed,
+            ),
         ];
 
         for (from, to) in transitions {
@@ -196,6 +259,8 @@ mod tests {
             RequestStatus::Failed,
             RequestStatus::Confirmed,
             RequestStatus::Cancelled,
+            RequestStatus::PaidAndDelivered,
+            RequestStatus::PaymentFailed,
         ] {
             let mut request = sample_request(terminal_status.clone());
             let err = request

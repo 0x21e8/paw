@@ -51,6 +51,27 @@ impl ReasonCode {
     pub const REPLAY_TX_HASH: &'static str = "replay_tx_hash";
     pub const SPEND_HOLD_RESERVED: &'static str = "spend_hold_reserved";
     pub const SPEND_HOLD_RELEASED: &'static str = "spend_hold_released";
+    pub const X402_MALFORMED_PAYMENT_REQUIRED: &'static str = "x402_malformed_payment_required";
+    pub const X402_INVALID_VERSION: &'static str = "x402_invalid_version";
+    pub const X402_INVALID_AMOUNT_ENCODING: &'static str = "x402_invalid_amount_encoding";
+    pub const X402_UNSUPPORTED_SCHEME: &'static str = "x402_unsupported_scheme";
+    pub const X402_UNSUPPORTED_NETWORK: &'static str = "x402_unsupported_network";
+    pub const X402_POLICY_ALLOW: &'static str = "x402_policy_allow";
+    pub const X402_POLICY_RESOURCE_ORIGIN_DENY: &'static str = "x402_policy_resource_origin_deny";
+    pub const X402_POLICY_NETWORK_DENY: &'static str = "x402_policy_network_deny";
+    pub const X402_POLICY_ASSET_DENY: &'static str = "x402_policy_asset_deny";
+    pub const X402_POLICY_PAY_TO_DENY: &'static str = "x402_policy_pay_to_deny";
+    pub const X402_POLICY_AMOUNT_CAP_EXCEEDED: &'static str = "x402_policy_amount_cap_exceeded";
+    pub const X402_UNPINNED_FACILITATOR: &'static str = "x402_unpinned_facilitator";
+    pub const X402_FACILITATOR_CAPABILITY_MISMATCH: &'static str =
+        "x402_facilitator_capability_mismatch";
+    pub const X402_PAYMENT_HEADER_BUILT: &'static str = "x402_payment_header_built";
+    pub const X402_PAYMENT_HEADER_SUBMITTED: &'static str = "x402_payment_header_submitted";
+    pub const X402_PAID_AND_DELIVERED: &'static str = "x402_paid_and_delivered";
+    pub const X402_PAYMENT_FAILED: &'static str = "x402_payment_failed";
+    pub const X402_FACILITATOR_ERROR: &'static str = "x402_facilitator_error";
+    pub const X402_PROTECTED_RESOURCE_ERROR: &'static str = "x402_protected_resource_error";
+    pub const X402_RESULT_REPLAY: &'static str = "x402_result_replay";
 
     pub fn policy_rule_deny(rule_id: &str) -> String {
         format!("policy_rule_deny::{rule_id}")
@@ -62,6 +83,10 @@ impl ReasonCode {
 
     pub fn policy_rule_escalate(rule_id: &str) -> String {
         format!("policy_rule_escalate::{rule_id}")
+    }
+
+    pub fn x402_missing_required_field(field: &str) -> String {
+        format!("x402_missing_required_field::{field}")
     }
 
     pub fn invalid_transition(from: &RequestStatus, to: &RequestStatus) -> String {

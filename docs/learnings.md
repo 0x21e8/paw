@@ -35,3 +35,15 @@
 - Learning: Separate replay indexes for request dedup keys and tx hashes avoid coupling replay semantics and make reason-code behavior predictable.
 - Root cause addressed: Shared replay tracking across different identity domains (`dedup_key` vs `tx_hash`) risks false positives and weak auditability.
 - Practical solution: Keep `dedup_index` keyed by `(caller, dedup_key)` and `tx_hash_index` keyed by `tx_hash`, emit deterministic rejection reason codes, and assert these paths in unit and PocketIC tests.
+
+## 2026-02-14 - V3 buyer-side x402 exact flow
+
+- Context: Implemented `docs/design/V3-plan.md` with strict `PAYMENT-REQUIRED` parsing, x402 policy checks, facilitator capability gating, and x402 terminal states.
+- Learning: Parsing `PAYMENT-REQUIRED` through a generic JSON value first (instead of directly deserializing into typed structs) makes missing-field and malformed-value failures deterministic enough to preserve strict reason-code invariants.
+- Root cause addressed: Direct serde decode errors are not stable enough for deterministic error-code contracts.
+- Practical solution: Manual field extraction with explicit per-field reason codes (`x402_missing_required_field::<field>`, `x402_invalid_amount_encoding`, `x402_invalid_version`) before route selection.
+
+- Context: V3 introduces a second execution branch that still depends on V2 spend-hold and replay guarantees.
+- Learning: Reusing the existing `transition_request` helper and expanding `RequestStatus::is_terminal` for `PaidAndDelivered`/`PaymentFailed` preserved hold-release behavior without duplicating lifecycle side effects.
+- Root cause addressed: Separate transition code paths for x402 and tx execution can silently diverge on reserve/release invariants.
+- Practical solution: Keep one transition executor, add x402-only statuses to the same transition matrix, and add a dedicated replay index for x402 result submissions keyed by `submission_id`.

@@ -59,6 +59,7 @@ dependencies = [
  "ic-stable-structures",
  "pocket-ic",
  "serde",
+ "serde_json",
  "sha2",
 ]
 

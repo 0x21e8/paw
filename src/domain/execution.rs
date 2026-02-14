@@ -137,6 +137,7 @@ mod tests {
             terminal_block_number: None,
             terminal_reason: None,
             spend_hold_released_at_ns: None,
+            x402_payment: None,
             created_at_ns: 10,
             updated_at_ns: 10,
         }

@@ -19,6 +19,15 @@ pub struct PolicyExplain {
     pub reason_code: String,
 }
 
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct X402PolicyContext {
+    pub resource_origin: String,
+    pub network: String,
+    pub asset: String,
+    pub pay_to: String,
+    pub amount: u128,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PolicyRuleAction {
     AutoApprove,
@@ -94,6 +103,17 @@ impl PolicyRule {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Policy {
     pub rules: Vec<PolicyRule>,
+    pub x402: X402PolicyConfig,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct X402PolicyConfig {
+    pub allowed_resource_origins: Vec<String>,
+    pub allowed_networks: Vec<String>,
+    pub allowed_assets: Vec<String>,
+    pub allowed_pay_to: Vec<String>,
+    pub max_amount: u128,
+    pub pinned_facilitators: Vec<String>,
 }
 
 impl Default for Policy {
@@ -119,6 +139,14 @@ impl Default for Policy {
                 )
                 .with_amount_lte(1_000),
             ],
+            x402: X402PolicyConfig {
+                allowed_resource_origins: vec!["https://api.example.com".to_string()],
+                allowed_networks: vec!["eip155:8453".to_string(), "eip155:84532".to_string()],
+                allowed_assets: vec!["0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48".to_string()],
+                allowed_pay_to: vec!["0x1111111111111111111111111111111111111111".to_string()],
+                max_amount: 10_000,
+                pinned_facilitators: vec!["https://facilitator.example".to_string()],
+            },
         }
     }
 }
@@ -189,11 +217,103 @@ impl Policy {
             reason_code: ReasonCode::POLICY_DEFAULT_DENY.to_string(),
         }
     }
+
+    pub fn evaluate_x402(&self, method: &str, context: &X402PolicyContext) -> PolicyExplain {
+        if method != "x402_payment" {
+            return PolicyExplain {
+                decision: PolicyDecision::Deny,
+                matched_rules: vec![],
+                failed_conditions: vec!["x402::method_scope".to_string()],
+                reason_code: ReasonCode::POLICY_DEFAULT_DENY.to_string(),
+            };
+        }
+
+        let resource_origin_allowed = self.x402.allowed_resource_origins.iter().any(|origin| {
+            context
+                .resource_origin
+                .to_ascii_lowercase()
+                .starts_with(&origin.to_ascii_lowercase())
+        });
+        if !resource_origin_allowed {
+            return PolicyExplain {
+                decision: PolicyDecision::Deny,
+                matched_rules: vec![],
+                failed_conditions: vec!["x402::resource_origin".to_string()],
+                reason_code: ReasonCode::X402_POLICY_RESOURCE_ORIGIN_DENY.to_string(),
+            };
+        }
+
+        if !self
+            .x402
+            .allowed_networks
+            .iter()
+            .any(|network| network.eq_ignore_ascii_case(&context.network))
+        {
+            return PolicyExplain {
+                decision: PolicyDecision::Deny,
+                matched_rules: vec![],
+                failed_conditions: vec!["x402::network".to_string()],
+                reason_code: ReasonCode::X402_POLICY_NETWORK_DENY.to_string(),
+            };
+        }
+
+        if !self
+            .x402
+            .allowed_assets
+            .iter()
+            .any(|asset| asset.eq_ignore_ascii_case(&context.asset))
+        {
+            return PolicyExplain {
+                decision: PolicyDecision::Deny,
+                matched_rules: vec![],
+                failed_conditions: vec!["x402::asset".to_string()],
+                reason_code: ReasonCode::X402_POLICY_ASSET_DENY.to_string(),
+            };
+        }
+
+        if !self
+            .x402
+            .allowed_pay_to
+            .iter()
+            .any(|pay_to| pay_to.eq_ignore_ascii_case(&context.pay_to))
+        {
+            return PolicyExplain {
+                decision: PolicyDecision::Deny,
+                matched_rules: vec![],
+                failed_conditions: vec!["x402::pay_to".to_string()],
+                reason_code: ReasonCode::X402_POLICY_PAY_TO_DENY.to_string(),
+            };
+        }
+
+        if context.amount > self.x402.max_amount {
+            return PolicyExplain {
+                decision: PolicyDecision::Deny,
+                matched_rules: vec![],
+                failed_conditions: vec!["x402::amount".to_string()],
+                reason_code: ReasonCode::X402_POLICY_AMOUNT_CAP_EXCEEDED.to_string(),
+            };
+        }
+
+        PolicyExplain {
+            decision: PolicyDecision::AutoApprove,
+            matched_rules: vec!["x402_allow".to_string()],
+            failed_conditions: vec![],
+            reason_code: ReasonCode::X402_POLICY_ALLOW.to_string(),
+        }
+    }
+
+    pub fn pinned_facilitators(&self) -> &[String] {
+        &self.x402.pinned_facilitators
+    }
+
+    pub fn x402_allowed_networks(&self) -> &[String] {
+        &self.x402.allowed_networks
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Policy, PolicyDecision, PolicyRule, PolicyRuleAction};
+    use super::{Policy, PolicyDecision, PolicyRule, PolicyRuleAction, X402PolicyContext};
     use crate::domain::audit::ReasonCode;
     use crate::domain::request::RequestIntent;
 
@@ -216,6 +336,7 @@ mod tests {
                 ),
                 PolicyRule::new("deny_rule", "eth_sendTransaction", PolicyRuleAction::Deny),
             ],
+            ..Policy::default()
         };
 
         let explain = policy.evaluate(&intent(
@@ -240,6 +361,7 @@ mod tests {
                 PolicyRuleAction::AutoApprove,
             )
             .with_amount_gte(100)],
+            ..Policy::default()
         };
 
         let explain = policy.evaluate(&intent(
@@ -260,6 +382,7 @@ mod tests {
                 "eth_call",
                 PolicyRuleAction::AutoApprove,
             )],
+            ..Policy::default()
         };
 
         let explain = policy.evaluate(&intent(
@@ -290,6 +413,7 @@ mod tests {
                 )
                 .with_amount_gte(101),
             ],
+            ..Policy::default()
         };
 
         let explain = policy.evaluate(&intent(
@@ -304,5 +428,136 @@ mod tests {
             ReasonCode::policy_rule_escalate("escalate_large")
         );
         assert_eq!(explain.matched_rules, vec!["escalate_large"]);
+    }
+
+    fn x402_context(
+        resource_origin: &str,
+        network: &str,
+        asset: &str,
+        pay_to: &str,
+        amount: u128,
+    ) -> X402PolicyContext {
+        X402PolicyContext {
+            resource_origin: resource_origin.to_string(),
+            network: network.to_string(),
+            asset: asset.to_string(),
+            pay_to: pay_to.to_string(),
+            amount,
+        }
+    }
+
+    #[test]
+    fn x402_policy_context_checks_are_fail_closed() {
+        let policy = Policy::default();
+
+        let deny_origin = policy.evaluate_x402(
+            "x402_payment",
+            &x402_context(
+                "https://evil.example",
+                "eip155:8453",
+                "0xA0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+                "0x1111111111111111111111111111111111111111",
+                100,
+            ),
+        );
+        assert_eq!(deny_origin.decision, PolicyDecision::Deny);
+        assert_eq!(
+            deny_origin.reason_code,
+            ReasonCode::X402_POLICY_RESOURCE_ORIGIN_DENY
+        );
+
+        let deny_network = policy.evaluate_x402(
+            "x402_payment",
+            &x402_context(
+                "https://api.example.com",
+                "eip155:1",
+                "0xA0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+                "0x1111111111111111111111111111111111111111",
+                100,
+            ),
+        );
+        assert_eq!(deny_network.decision, PolicyDecision::Deny);
+        assert_eq!(
+            deny_network.reason_code,
+            ReasonCode::X402_POLICY_NETWORK_DENY
+        );
+
+        let deny_asset = policy.evaluate_x402(
+            "x402_payment",
+            &x402_context(
+                "https://api.example.com",
+                "eip155:8453",
+                "0x0000000000000000000000000000000000000000",
+                "0x1111111111111111111111111111111111111111",
+                100,
+            ),
+        );
+        assert_eq!(deny_asset.decision, PolicyDecision::Deny);
+        assert_eq!(deny_asset.reason_code, ReasonCode::X402_POLICY_ASSET_DENY);
+
+        let deny_pay_to = policy.evaluate_x402(
+            "x402_payment",
+            &x402_context(
+                "https://api.example.com",
+                "eip155:8453",
+                "0xA0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+                "0x9999999999999999999999999999999999999999",
+                100,
+            ),
+        );
+        assert_eq!(deny_pay_to.decision, PolicyDecision::Deny);
+        assert_eq!(deny_pay_to.reason_code, ReasonCode::X402_POLICY_PAY_TO_DENY);
+
+        let deny_amount = policy.evaluate_x402(
+            "x402_payment",
+            &x402_context(
+                "https://api.example.com",
+                "eip155:8453",
+                "0xA0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+                "0x1111111111111111111111111111111111111111",
+                50_000,
+            ),
+        );
+        assert_eq!(deny_amount.decision, PolicyDecision::Deny);
+        assert_eq!(
+            deny_amount.reason_code,
+            ReasonCode::X402_POLICY_AMOUNT_CAP_EXCEEDED
+        );
+
+        let allowed = policy.evaluate_x402(
+            "x402_payment",
+            &x402_context(
+                "https://api.example.com",
+                "eip155:8453",
+                "0xA0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+                "0x1111111111111111111111111111111111111111",
+                250,
+            ),
+        );
+        assert_eq!(allowed.decision, PolicyDecision::AutoApprove);
+        assert_eq!(allowed.reason_code, ReasonCode::X402_POLICY_ALLOW);
+    }
+
+    #[test]
+    fn x402_policy_method_scope_default_deny_and_deny_precedence() {
+        let policy = Policy::default();
+        let context = x402_context(
+            "https://evil.example",
+            "eip155:8453",
+            "0xA0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+            "0x1111111111111111111111111111111111111111",
+            100,
+        );
+
+        let non_x402 = policy.evaluate_x402("eth_sendTransaction", &context);
+        assert_eq!(non_x402.decision, PolicyDecision::Deny);
+        assert_eq!(non_x402.reason_code, ReasonCode::POLICY_DEFAULT_DENY);
+
+        let x402 = policy.evaluate_x402("x402_payment", &context);
+        assert_eq!(x402.decision, PolicyDecision::Deny);
+        assert_eq!(
+            x402.reason_code,
+            ReasonCode::X402_POLICY_RESOURCE_ORIGIN_DENY
+        );
     }
 }

@@ -16,3 +16,10 @@
 - Learning: In this environment, integration tests passed reliably when `POCKET_IC_BIN` is unset (letting `pocket-ic` manage its server binary), but failed when explicitly setting `POCKET_IC_BIN` to local binaries due server bind panic (`Failed to bind PocketIC server to address 127.0.0.1:0`).
 - Root cause observed: Explicitly forced PocketIC server binary path behaved differently than the managed default binary path flow.
 - Practical solution: Run integration tests without forcing `POCKET_IC_BIN` until the environment-specific binding issue is resolved.
+
+## 2026-02-14 - Stable memory persistence across upgrades
+
+- Context: V1 request state was initially heap-backed and disappeared after canister upgrades.
+- Learning: Moving request storage to `ic-stable-structures` (`StableBTreeMap` + `StableCell`) with dedicated `MemoryId`s made lifecycle data survive upgrades without custom pre/post-upgrade serialization.
+- Root cause addressed: `thread_local` heap state is reset on canister upgrade unless state is explicitly persisted.
+- Practical solution: Persist requests, audit trails, pending approvals, approvers, and request counters in stable memory via `MemoryManager<DefaultMemoryImpl>` and validate with an upgrade integration test.

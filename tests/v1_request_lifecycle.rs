@@ -293,3 +293,47 @@ fn invalid_approval_transition_rejection() {
     let err = approve_twice.expect_err("second approval should fail");
     assert_eq!(err.reason_code, "invalid_transition::approved_approved");
 }
+
+#[test]
+fn state_persists_across_canister_upgrade() {
+    let approver = principal(9);
+    let agent = principal(1);
+    let (pic, canister_id) = setup_canister(vec![approver]);
+
+    let submit: ApiResult<SubmitAgentWalletRequestResponse> = update_call(
+        &pic,
+        canister_id,
+        agent,
+        "submit_agent_wallet_request",
+        encode_one(submit_input(5_000)).expect("submit input should encode"),
+    );
+    let submit = submit.expect("submit should succeed");
+    assert_eq!(submit.status, RequestStatus::PendingApproval);
+
+    pic.upgrade_canister(canister_id, wasm_module().clone(), vec![], None)
+        .expect("upgrade should succeed");
+
+    let request_after_upgrade: ApiResult<GetRequestResponse> = query_call(
+        &pic,
+        canister_id,
+        agent,
+        "get_request",
+        encode_one(submit.request_id.clone()).expect("request id should encode"),
+    );
+    let request_after_upgrade =
+        request_after_upgrade.expect("request should survive canister upgrade");
+    assert_eq!(
+        request_after_upgrade.request.status,
+        RequestStatus::PendingApproval
+    );
+
+    let pending_after_upgrade: ListPendingApprovalsResponse = query_call(
+        &pic,
+        canister_id,
+        approver,
+        "list_pending_approvals",
+        encode_one(Option::<PaginationInput>::None).expect("pagination should encode"),
+    );
+    assert_eq!(pending_after_upgrade.items.len(), 1);
+    assert_eq!(pending_after_upgrade.items[0].request_id, submit.request_id);
+}

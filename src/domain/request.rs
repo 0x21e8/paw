@@ -2,6 +2,7 @@ use candid::{CandidType, Principal};
 use serde::{Deserialize, Serialize};
 
 use crate::domain::audit::ReasonCode;
+use crate::domain::execution::SignedPayload;
 use crate::domain::policy::{PolicyDecision, PolicyExplain};
 
 #[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
@@ -9,6 +10,9 @@ pub enum RequestStatus {
     Created,
     PendingApproval,
     Approved,
+    Processing,
+    Confirmed,
+    Cancelled,
     Rejected,
     Failed,
 }
@@ -19,9 +23,19 @@ impl RequestStatus {
             Self::Created => "created",
             Self::PendingApproval => "pending_approval",
             Self::Approved => "approved",
+            Self::Processing => "processing",
+            Self::Confirmed => "confirmed",
+            Self::Cancelled => "cancelled",
             Self::Rejected => "rejected",
             Self::Failed => "failed",
         }
+    }
+
+    pub fn is_terminal(&self) -> bool {
+        matches!(
+            self,
+            Self::Rejected | Self::Failed | Self::Confirmed | Self::Cancelled
+        )
     }
 }
 
@@ -43,6 +57,16 @@ pub struct AgentWalletRequest {
     pub status: RequestStatus,
     pub policy_decision: PolicyDecision,
     pub policy_explain: PolicyExplain,
+    #[serde(default)]
+    pub signed_payload: Option<SignedPayload>,
+    #[serde(default)]
+    pub tx_hash: Option<String>,
+    #[serde(default)]
+    pub terminal_block_number: Option<u64>,
+    #[serde(default)]
+    pub terminal_reason: Option<String>,
+    #[serde(default)]
+    pub spend_hold_released_at_ns: Option<u64>,
     pub created_at_ns: u64,
     pub updated_at_ns: u64,
 }
@@ -83,6 +107,10 @@ pub fn is_valid_transition(from: &RequestStatus, to: &RequestStatus) -> bool {
             | (RequestStatus::Created, RequestStatus::Rejected)
             | (RequestStatus::PendingApproval, RequestStatus::Approved)
             | (RequestStatus::PendingApproval, RequestStatus::Rejected)
+            | (RequestStatus::Approved, RequestStatus::Processing)
+            | (RequestStatus::Processing, RequestStatus::Confirmed)
+            | (RequestStatus::Processing, RequestStatus::Failed)
+            | (RequestStatus::Processing, RequestStatus::Cancelled)
             | (RequestStatus::Approved, RequestStatus::Failed)
     )
 }
@@ -115,6 +143,11 @@ mod tests {
                 failed_conditions: vec![],
                 reason_code: "policy_rule_allow::allow".to_string(),
             },
+            signed_payload: None,
+            tx_hash: None,
+            terminal_block_number: None,
+            terminal_reason: None,
+            spend_hold_released_at_ns: None,
             created_at_ns: 1,
             updated_at_ns: 1,
         }
@@ -129,6 +162,10 @@ mod tests {
             (RequestStatus::PendingApproval, RequestStatus::Approved),
             (RequestStatus::PendingApproval, RequestStatus::Rejected),
             (RequestStatus::Approved, RequestStatus::Failed),
+            (RequestStatus::Approved, RequestStatus::Processing),
+            (RequestStatus::Processing, RequestStatus::Confirmed),
+            (RequestStatus::Processing, RequestStatus::Failed),
+            (RequestStatus::Processing, RequestStatus::Cancelled),
         ];
 
         for (from, to) in transitions {
@@ -153,8 +190,13 @@ mod tests {
     }
 
     #[test]
-    fn terminal_statuses_cannot_transition_further_in_v1() {
-        for terminal_status in [RequestStatus::Rejected, RequestStatus::Failed] {
+    fn terminal_statuses_cannot_transition_further() {
+        for terminal_status in [
+            RequestStatus::Rejected,
+            RequestStatus::Failed,
+            RequestStatus::Confirmed,
+            RequestStatus::Cancelled,
+        ] {
             let mut request = sample_request(terminal_status.clone());
             let err = request
                 .transition_to(RequestStatus::Approved, 2)

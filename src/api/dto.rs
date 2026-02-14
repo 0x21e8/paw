@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::domain::approval::ApprovalDecision;
 use crate::domain::audit::AuditEvent;
+use crate::domain::execution::TxFinalityStatus;
 use crate::domain::policy::{PolicyDecision, PolicyExplain};
 use crate::domain::request::{AgentWalletRequest, RequestIntent, RequestStatus};
 
@@ -74,4 +75,18 @@ pub type ApiResult<T> = Result<T, ApiError>;
 pub struct SubmitRequestApprovalInput {
     pub request_id: String,
     pub decision: ApprovalDecision,
+}
+
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct SubmitTxHashCallbackInput {
+    pub request_id: String,
+    pub tx_hash: String,
+}
+
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct SubmitTxFinalityCallbackInput {
+    pub request_id: String,
+    pub status: TxFinalityStatus,
+    pub block_number: Option<u64>,
+    pub reason: Option<String>,
 }

@@ -23,3 +23,15 @@
 - Learning: Moving request storage to `ic-stable-structures` (`StableBTreeMap` + `StableCell`) with dedicated `MemoryId`s made lifecycle data survive upgrades without custom pre/post-upgrade serialization.
 - Root cause addressed: `thread_local` heap state is reset on canister upgrade unless state is explicitly persisted.
 - Practical solution: Persist requests, audit trails, pending approvals, approvers, and request counters in stable memory via `MemoryManager<DefaultMemoryImpl>` and validate with an upgrade integration test.
+
+## 2026-02-14 - V2 signing/callback finalization invariants
+
+- Context: Implemented V2 execution path (`get_signed_payload`, tx hash callback, finality callback) with replay guards and spend-hold lifecycle.
+- Learning: Treating signed payload generation as the explicit boundary from `Approved -> Processing` keeps callback validation simple because all callback logic can enforce one invariant entry state (`Processing`).
+- Root cause addressed: Without an explicit execution state boundary, callback acceptance rules become ambiguous and produce inconsistent transition failures.
+- Practical solution: Add `Processing`, `Confirmed`, and `Cancelled` statuses; perform preflight before signing; transition through a single transition helper that also enforces spend-hold reserve/release side effects.
+
+- Context: V2 needs deterministic replay handling for both request submissions and callbacks.
+- Learning: Separate replay indexes for request dedup keys and tx hashes avoid coupling replay semantics and make reason-code behavior predictable.
+- Root cause addressed: Shared replay tracking across different identity domains (`dedup_key` vs `tx_hash`) risks false positives and weak auditability.
+- Practical solution: Keep `dedup_index` keyed by `(caller, dedup_key)` and `tx_hash_index` keyed by `tx_hash`, emit deterministic rejection reason codes, and assert these paths in unit and PocketIC tests.

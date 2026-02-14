@@ -23,6 +23,10 @@ type AuditEventType = variant {
   StatusTransition;
   TransitionRejected;
   AuthorizationRejected;
+  ExecutionMetadataUpdated;
+  SpendHoldReserved;
+  SpendHoldReleased;
+  ReplayRejected;
 };
 
 type GetRequestResponse = record {
@@ -69,6 +73,9 @@ type RequestStatus = variant {
   Created;
   PendingApproval;
   Approved;
+  Processing;
+  Confirmed;
+  Cancelled;
   Rejected;
   Failed;
 };
@@ -83,8 +90,30 @@ type AgentWalletRequest = record {
   status : RequestStatus;
   policy_decision : PolicyDecision;
   policy_explain : PolicyExplain;
+  signed_payload : opt SignedPayload;
+  tx_hash : opt text;
+  terminal_block_number : opt nat64;
+  terminal_reason : opt text;
+  spend_hold_released_at_ns : opt nat64;
   created_at_ns : nat64;
   updated_at_ns : nat64;
+};
+
+type SignedPayload = record {
+  canonical_payload : text;
+  signature_hex : text;
+};
+
+type GetSignedPayloadResponse = record {
+  request_id : text;
+  status : RequestStatus;
+  signed_payload : SignedPayload;
+};
+
+type TxFinalityStatus = variant {
+  Confirmed;
+  Failed;
+  Cancelled;
 };
 
 type PaginationInput = record {
@@ -106,6 +135,18 @@ type SubmitAgentWalletRequestResponse = record {
   policy_explain : PolicyExplain;
 };
 
+type SubmitTxHashCallbackInput = record {
+  request_id : text;
+  tx_hash : text;
+};
+
+type SubmitTxFinalityCallbackInput = record {
+  request_id : text;
+  status : TxFinalityStatus;
+  block_number : opt nat64;
+  reason : opt text;
+};
+
 type SubmitAgentWalletRequestResult = variant {
   Ok : SubmitAgentWalletRequestResponse;
   Err : ApiError;
@@ -121,9 +162,17 @@ type GetRequestResult = variant {
   Err : ApiError;
 };
 
+type GetSignedPayloadResult = variant {
+  Ok : GetSignedPayloadResponse;
+  Err : ApiError;
+};
+
 service : (InitArgs) -> {
   submit_agent_wallet_request : (SubmitAgentWalletRequestInput) -> (SubmitAgentWalletRequestResult);
   submit_request_approval : (text, ApprovalDecision) -> (SubmitRequestApprovalResult);
+  get_signed_payload : (text) -> (GetSignedPayloadResult);
+  submit_tx_hash_callback : (SubmitTxHashCallbackInput) -> (SubmitRequestApprovalResult);
+  submit_tx_finality_callback : (SubmitTxFinalityCallbackInput) -> (SubmitRequestApprovalResult);
   get_request : (text) -> (GetRequestResult) query;
   list_pending_approvals : (opt PaginationInput) -> (ListPendingApprovalsResponse) query;
 }

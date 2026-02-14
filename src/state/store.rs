@@ -19,10 +19,22 @@ const MEMORY_ID_AUDIT_TRAILS: MemoryId = MemoryId::new(1);
 const MEMORY_ID_PENDING_APPROVALS: MemoryId = MemoryId::new(2);
 const MEMORY_ID_APPROVERS: MemoryId = MemoryId::new(3);
 const MEMORY_ID_REQUEST_COUNTER: MemoryId = MemoryId::new(4);
+const MEMORY_ID_DEDUP_INDEX: MemoryId = MemoryId::new(5);
+const MEMORY_ID_TX_HASH_INDEX: MemoryId = MemoryId::new(6);
+const MEMORY_ID_SPEND_HOLDS: MemoryId = MemoryId::new(7);
 
 #[derive(CandidType, Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 struct AuditTrail {
     events: Vec<AuditEvent>,
+}
+
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct SpendHold {
+    pub request_id: String,
+    pub agent_principal: Principal,
+    pub amount: u128,
+    pub created_at_ns: u64,
+    pub released_at_ns: Option<u64>,
 }
 
 impl Storable for AgentWalletRequest {
@@ -57,6 +69,22 @@ impl Storable for AuditTrail {
     const BOUND: Bound = Bound::Unbounded;
 }
 
+impl Storable for SpendHold {
+    fn to_bytes(&self) -> Cow<'_, [u8]> {
+        Cow::Owned(encode_one(self).expect("failed to encode SpendHold"))
+    }
+
+    fn into_bytes(self) -> Vec<u8> {
+        encode_one(self).expect("failed to encode SpendHold")
+    }
+
+    fn from_bytes(bytes: Cow<[u8]>) -> Self {
+        decode_one(bytes.as_ref()).expect("failed to decode SpendHold")
+    }
+
+    const BOUND: Bound = Bound::Unbounded;
+}
+
 thread_local! {
     static MEMORY_MANAGER: RefCell<MemoryManager<DefaultMemoryImpl>> =
         RefCell::new(MemoryManager::init(DefaultMemoryImpl::default()));
@@ -79,6 +107,18 @@ thread_local! {
 
     static REQUEST_COUNTER: RefCell<StableCell<u64, Memory>> = RefCell::new(
         StableCell::init(memory(MEMORY_ID_REQUEST_COUNTER), 0)
+    );
+
+    static DEDUP_INDEX: RefCell<StableBTreeMap<String, String, Memory>> = RefCell::new(
+        StableBTreeMap::init(memory(MEMORY_ID_DEDUP_INDEX))
+    );
+
+    static TX_HASH_INDEX: RefCell<StableBTreeMap<String, String, Memory>> = RefCell::new(
+        StableBTreeMap::init(memory(MEMORY_ID_TX_HASH_INDEX))
+    );
+
+    static SPEND_HOLDS: RefCell<StableBTreeMap<String, SpendHold, Memory>> = RefCell::new(
+        StableBTreeMap::init(memory(MEMORY_ID_SPEND_HOLDS))
     );
 }
 
@@ -177,18 +217,107 @@ pub fn pending_approval_ids() -> Vec<String> {
     })
 }
 
+pub fn find_request_by_dedup_key(caller: &Principal, dedup_key: &str) -> Option<String> {
+    DEDUP_INDEX.with(|dedup_index| {
+        dedup_index
+            .borrow()
+            .get(&dedup_index_key(caller, dedup_key))
+            .map(|request_id| request_id.to_string())
+    })
+}
+
+pub fn insert_dedup_key(caller: &Principal, dedup_key: &str, request_id: &str) {
+    DEDUP_INDEX.with(|dedup_index| {
+        dedup_index
+            .borrow_mut()
+            .insert(dedup_index_key(caller, dedup_key), request_id.to_string());
+    });
+}
+
+pub fn record_tx_hash(tx_hash: &str, request_id: &str) -> Result<(), String> {
+    TX_HASH_INDEX.with(|tx_hash_index| {
+        let mut tx_hash_index = tx_hash_index.borrow_mut();
+        match tx_hash_index.get(&tx_hash.to_string()) {
+            Some(existing_request_id) if existing_request_id != request_id => {
+                Err(existing_request_id.to_string())
+            }
+            Some(_) => Ok(()),
+            None => {
+                tx_hash_index.insert(tx_hash.to_string(), request_id.to_string());
+                Ok(())
+            }
+        }
+    })
+}
+
+pub fn reserve_spend_hold(
+    request_id: &str,
+    agent_principal: Principal,
+    amount: u128,
+    timestamp_ns: u64,
+) -> bool {
+    SPEND_HOLDS.with(|spend_holds| {
+        let mut spend_holds = spend_holds.borrow_mut();
+        match spend_holds.get(&request_id.to_string()) {
+            Some(hold) if hold.released_at_ns.is_none() => false,
+            _ => {
+                spend_holds.insert(
+                    request_id.to_string(),
+                    SpendHold {
+                        request_id: request_id.to_string(),
+                        agent_principal,
+                        amount,
+                        created_at_ns: timestamp_ns,
+                        released_at_ns: None,
+                    },
+                );
+                true
+            }
+        }
+    })
+}
+
+pub fn release_spend_hold(request_id: &str, timestamp_ns: u64) -> bool {
+    SPEND_HOLDS.with(|spend_holds| {
+        let mut spend_holds = spend_holds.borrow_mut();
+        let key = request_id.to_string();
+        let Some(mut hold) = spend_holds.get(&key) else {
+            return false;
+        };
+
+        if hold.released_at_ns.is_some() {
+            return false;
+        }
+
+        hold.released_at_ns = Some(timestamp_ns);
+        spend_holds.insert(key, hold);
+        true
+    })
+}
+
+pub fn get_spend_hold(request_id: &str) -> Option<SpendHold> {
+    SPEND_HOLDS.with(|spend_holds| spend_holds.borrow().get(&request_id.to_string()))
+}
+
 #[cfg(test)]
 pub fn reset_for_tests(approvers: Vec<Principal>) {
     REQUESTS.with(|requests| requests.borrow_mut().clear_new());
     AUDIT_TRAILS.with(|audit_trails| audit_trails.borrow_mut().clear_new());
     PENDING_APPROVALS.with(|pending_approvals| pending_approvals.borrow_mut().clear_new());
     APPROVERS.with(|approver_map| approver_map.borrow_mut().clear_new());
+    DEDUP_INDEX.with(|dedup_index| dedup_index.borrow_mut().clear_new());
+    TX_HASH_INDEX.with(|tx_hash_index| tx_hash_index.borrow_mut().clear_new());
+    SPEND_HOLDS.with(|spend_holds| spend_holds.borrow_mut().clear_new());
 
     REQUEST_COUNTER.with(|counter| {
         counter.borrow_mut().set(0);
     });
 
     set_approvers(approvers);
+}
+
+fn dedup_index_key(caller: &Principal, dedup_key: &str) -> String {
+    format!("{caller}::{dedup_key}")
 }
 
 #[cfg(test)]

@@ -1,5 +1,12 @@
 # Learnings
 
+## 2026-02-15 - P0 main-flow e2e matrix completes quickly with actor helpers
+
+- Context: Extended `tests/e2e_main_flows.rs` from one scenario to the full planned P0 matrix for V1/V2/V3.
+- Learning: A thin `E2eEnv` + `AgentDriver` abstraction is enough to scale scenario count quickly without introducing a separate test framework or duplicating setup boilerplate.
+- Root cause addressed: Earlier coverage had strong API-level integration tests but limited cross-step, multi-actor scenarios in one run.
+- Practical solution: Add reusable helpers for approval decisions, tx callbacks, and x402 request/header/result flow; keep deterministic fixtures and assert both status progression and audit/reason-code evidence per scenario.
+
 ## 2026-02-15 - First actor-driven e2e scenario caught by design-doc drift
 
 - Context: `docs/design/e2e-test-plan.md` still described older `tests/v1_*`/`v2_*`/`v3_*` suites while the working tree had moved to policy-focused integration files.

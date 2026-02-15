@@ -1,5 +1,12 @@
 # Learnings
 
+## 2026-02-15 - Forcing `POCKET_IC_BIN` in pre-commit can deadlock test startup
+
+- Context: `cargo test` passed consistently when PocketIC binary resolution was left to the `pocket-ic` crate, but pre-commit intermittently hung after forcing `POCKET_IC_BIN` to a discovered binary path.
+- Learning: In this environment, forcing `POCKET_IC_BIN` can trigger PocketIC startup failures (`Failed to bind PocketIC server to address 127.0.0.1:0`), and `pocket-ic` 12.0.0 then waits indefinitely for a port file that never gets populated.
+- Root cause addressed: Hook-level binary forcing introduced an unstable startup path that does not occur in the crate’s default binary-resolution flow.
+- Practical solution: Update `.githooks/pre-commit` to run integration tests without overriding `POCKET_IC_BIN` (unless the user explicitly sets it), and keep only a basic executable validation when `POCKET_IC_BIN` is provided.
+
 ## 2026-02-15 - P0 main-flow e2e matrix completes quickly with actor helpers
 
 - Context: Extended `tests/e2e_main_flows.rs` from one scenario to the full planned P0 matrix for V1/V2/V3.

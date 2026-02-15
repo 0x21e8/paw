@@ -1,5 +1,12 @@
 # Learnings
 
+## 2026-02-15 - First actor-driven e2e scenario caught by design-doc drift
+
+- Context: `docs/design/e2e-test-plan.md` still described older `tests/v1_*`/`v2_*`/`v3_*` suites while the working tree had moved to policy-focused integration files.
+- Learning: E2E planning docs should track the current on-disk suite names and explicitly separate API-invariant coverage from true actor-orchestrated end-to-end coverage.
+- Root cause addressed: Coverage confidence can be overstated when integration tests verify isolated APIs but no single scenario exercises `PendingApproval -> Approved -> Processing -> Confirmed` with spoof rejection and audit checks in one run.
+- Practical solution: Added `tests/e2e_main_flows.rs` with `e2e_v1_v2_escalate_approve_spoof_rejected_then_confirmed` and updated `docs/design/e2e-test-plan.md` to mark this as landed and list the remaining P0/P1 scenarios.
+
 ## 2026-02-15 - Multi-policy hard-cut strategy to avoid policy debt
 
 - Context: Planned migration from a global single-policy model to a multi-policy engine.

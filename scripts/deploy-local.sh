@@ -14,6 +14,7 @@ Backend install modes:
 Options:
   --environment <name>            ICP environment (default: local)
   --backend-mode <mode>           auto|install|reinstall|upgrade (default: auto)
+  --reinstall-backend             Shortcut for --backend-mode reinstall
   --approver <principal>          Approver principal for generated InitArgs (repeatable)
   --init-args-file <path>         File with backend InitArgs (Candid text or hex)
   --upgrade-args <value-or-path>  Upgrade args for backend (default: (null))
@@ -23,6 +24,7 @@ EOF
 
 environment="local"
 backend_mode="auto"
+reinstall_backend="false"
 init_args_file=""
 upgrade_args="(null)"
 declare -a approvers=()
@@ -40,6 +42,10 @@ while [[ $# -gt 0 ]]; do
     --backend-mode)
       backend_mode="$2"
       shift 2
+      ;;
+    --reinstall-backend)
+      reinstall_backend="true"
+      shift
       ;;
     --approver)
       approvers+=("$2")
@@ -64,6 +70,14 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+if [[ "${reinstall_backend}" == "true" ]]; then
+  if [[ "${backend_mode}" != "auto" && "${backend_mode}" != "reinstall" ]]; then
+    echo "--reinstall-backend conflicts with --backend-mode ${backend_mode}" >&2
+    exit 1
+  fi
+  backend_mode="reinstall"
+fi
 
 case "$backend_mode" in
   auto|install|reinstall|upgrade)

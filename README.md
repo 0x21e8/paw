@@ -1,87 +1,109 @@
-# ICP Rust Recipe Example
+# Agent Wallet (ICP, Rust)
 
-This example demonstrates how to use the built-in `rust` recipe type to build Rust canisters.
+`agent-wallet` is an Internet Computer canister that enforces policy-governed request execution for agent-driven EVM actions, including buyer-side x402 payment flows.
 
-## Overview
+## Current MVP Scope
 
-The `rust` recipe type provides a streamlined way to build Rust canisters using Cargo with the WASM target. This is one of the built-in recipe types provided by ICP-CLI for common canister development workflows.
+- Deterministic request lifecycle: submit, approve/reject, sign, callbacks, terminalization.
+- Multi-tenant user onboarding (`register_user`) with optional controller-issued signup invite codes.
+- Self-service wallet creation (`create_wallet`) and wallet-scoped request ownership.
+- Buyer-side x402 v2 (`exact`) flow with fail-closed policy checks.
+- Canister-owned signing via management canister ECDSA APIs.
+- Governed policy mutation with approval workflow and immutable policy versions.
+- Stable-memory persistence for users, wallets, requests, audits, replay indexes, and policy history.
 
-## Configuration
+## Repository Layout
 
-The [`icp.yaml`](./icp.yaml) file configures a canister using the built-in `rust` recipe:
+- `src/lib.rs`: canister entrypoints and orchestration logic.
+- `src/domain/*`: domain models and pure validation/transition logic.
+- `src/state/*`: stable-memory storage and ID generation.
+- `tests/*`: PocketIC integration tests for lifecycle, policy, and multitenant wallet isolation flows.
+- `frontend/src/*`: wallet-aware React UI with invite-gated signup and wallet-scoped request views.
+- `docs/design/*`: shaping/spec/implementation plans and review tasklists.
 
-```yaml
-canisters:
-  - name: backend
-    recipe:
-      type: "@dfinity/rust@v3.0.0"
-      configuration:
-        # cargo package for canister (required field)
-        package: backend
-        shrink: true
-        # optional
-        candid: agent-wallet.did
-        metadata:
-          - name: "crate:version"
-            value: 1.0.0
-```
+## Tooling
 
-### Key Components
+This project uses `icp-cli` as the default canister toolchain.
 
-- **`type: rust`**: Uses the built-in Rust recipe type
-- **`package`**: Specifies the Cargo package name to build (required)
+### Prerequisites
 
-## Project Structure
+- Rust toolchain with `wasm32-unknown-unknown` target.
+- `icp-cli` installed and available on `PATH`.
 
-- [`Cargo.toml`](./Cargo.toml): Cargo project configuration with WASM target setup
-- [`src/lib.rs`](./src/lib.rs): Rust canister implementation using ic-cdk
-- [`.gitignore`](./gitignore): Git ignore rules for Rust projects
+## Common Commands
 
-## How It Works
+```bash
+# Build Rust artifacts
+cargo build
 
-1. ICP-CLI uses the built-in `rust` recipe resolver
-2. The resolver generates build steps that:
-   - Build the specified Cargo package with `--target wasm32-unknown-unknown --release`
-   - Move the resulting WASM file to the output path
-   - Inject metadata about the Cargo version used
-3. The canister is built and ready for deployment
+# Run unit + integration tests
+cargo test --all-targets --all-features
 
-## Prerequisites
+# Run formatting and lint checks
+cargo fmt --all -- --check
+cargo clippy --all-targets --all-features -- -D warnings
 
-- Rust toolchain with WASM target support
-- Install via: <https://rustup.rs/>
-- Add WASM target: `rustup target add wasm32-unknown-unknown`
-
-## Build Process
-
-The recipe automatically:
-
-1. Compiles the Rust code to WASM using Cargo
-2. Extracts the WASM binary from the target directory
-3. Renames it to match ICP-CLI's expected output format
-4. Injects build metadata using ic-wasm
-
-## Use Cases
-
-- Standard Rust canister development
-- Projects using ic-cdk for Internet Computer development
-- Canisters that don't require custom build logic
-- Multi-package Rust workspaces
-
-## Run it
-
-### Using the local network
-
-```
-# Start a local network
+# Start local ICP network
 icp network start --background
 
-# Build and deploy the canister
-icp deploy
+# Deploy frontend + backend (handles backend init/upgrade args)
+./scripts/deploy-local.sh --approver "<non-anonymous-principal>"
 
-# make a call the canister
-icp canister call backend greet '("Internet Computer")'
-
-# Stop the network
+# Stop local network
 icp network stop
 ```
+
+## Local Deploy and Init Args
+
+The backend canister has `init(args: InitArgs)` and requires non-anonymous approvers on first install.
+
+`icp deploy` (all canisters) does not expose per-canister args on the command line in `icp-cli` `0.1`, so use:
+
+```bash
+./scripts/deploy-local.sh --approver "<non-anonymous-principal>"
+```
+
+The script behavior is:
+- creates canisters if missing
+- deploys frontend
+- installs backend with `InitArgs` on first install
+- upgrades backend with `post_upgrade` args (`(null)` by default) on later deploys
+
+Recommended reproducible setup is to store backend init args in a checked-in Candid file:
+
+```candid
+(
+  record {
+    approvers = vec {
+      principal "rrkah-fqaaa-aaaaa-aaaaq-cai";
+    };
+    config = null;
+  }
+)
+```
+
+Then deploy with:
+
+```bash
+./scripts/deploy-local.sh --init-args-file ./deploy/backend-init.args.did.example
+```
+
+If your default identity is still anonymous (`2vxsx-fae`), create and select a named identity first:
+
+```bash
+icp identity new local-dev
+icp identity default local-dev
+icp identity principal
+```
+
+## Candid Generation
+
+The Candid interface is exported from Rust (`ic_cdk::export_candid!()`) and extracted from the compiled Wasm.
+
+Use:
+
+```bash
+./scripts/generate-candid.sh backend agent-wallet.did
+```
+
+Do not hand-edit `agent-wallet.did`.

@@ -1,5 +1,12 @@
 # Learnings
 
+## 2026-02-15 - PR5-PR8 wallet hard-cut requires wallet-scoped keys plus frontend context bootstrap
+
+- Context: Implemented slices PR5 through PR8 of `docs/design/multitenant-user-wallet-plan.md`.
+- Learning: Even when agent principals are unique in current flows, replay/rate-limit/spend-window controls should still key by `wallet_id` to keep isolation stable if wallet-agent mappings evolve later.
+- Root cause addressed: Several controls were keyed by agent/caller principal, and frontend remained bound to legacy principal-scoped APIs and agent-first navigation.
+- Practical solution: Rekey dedup/x402 replay/rate-limit/spend-window logic to wallet scope, add wallet request listing and signup-policy query APIs, introduce invite-aware frontend bootstrap with persistent wallet selector context, and remove deprecated `get_agent_by_principal`/`list_agents` API surface before regenerating Candid/frontend declarations.
+
 ## 2026-02-15 - PR4 request authorization must resolve owner from `request.wallet_id`
 
 - Context: Implemented slice 4 of `docs/design/multitenant-user-wallet-plan.md` (wallet-scoped authorization across signing, callbacks, x402 result/header flow, and request reads).

@@ -3,7 +3,6 @@
  *
  * In production the asset canister injects an `ic_env` cookie.
  * During local dev the Vite dev-server sets that cookie via response headers.
- * Falls back to sensible defaults.
  */
 
 interface IcEnv {
@@ -26,13 +25,20 @@ function readIcEnv(): IcEnv {
 }
 
 const env = readIcEnv();
+const backendCanisterId = env.backendCanisterId?.trim();
+
+if (!backendCanisterId) {
+  throw new Error(
+    "Missing backend canister ID in ic_env cookie. " +
+      "For local dev, set CANISTER_ID_BACKEND before starting Vite.",
+  );
+}
 
 export const IS_LOCAL =
   window.location.hostname === "localhost" ||
   window.location.hostname === "127.0.0.1";
 
-export const BACKEND_CANISTER_ID =
-  env.backendCanisterId ?? "bkyz2-fmaaa-aaaaa-qaaaq-cai";
+export const BACKEND_CANISTER_ID = backendCanisterId;
 
 export const IC_HOST = IS_LOCAL
   ? "http://127.0.0.1:8000"

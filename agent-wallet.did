@@ -31,6 +31,17 @@ type AgentRecord = record {
   policy_binding : opt text;
 };
 type AgentStatus = variant { Active; Suspended; Revoked };
+type AgentWallet = record {
+  status : AgentStatus;
+  evm_address : text;
+  metadata : opt text;
+  agent_principal : principal;
+  updated_at_ns : nat64;
+  label : text;
+  created_at_ns : nat64;
+  owner_principal : principal;
+  wallet_id : text;
+};
 type AgentWalletRequest = record {
   id : text;
   status : RequestStatus;
@@ -48,6 +59,8 @@ type AgentWalletRequest = record {
   intent : RequestIntent;
   dedup_key : opt text;
   tx_hash : opt text;
+  wallet_id : text;
+  submitted_by : principal;
 };
 type AggregationFilter = record {
   op : ConditionOperator;
@@ -145,16 +158,35 @@ type CreatePolicyResponse = record {
   head : PolicyHead;
   version : PolicyVersionRecord;
 };
+type CreateUserSignupInviteCodeInput = record { expires_at_ns : opt nat64 };
+type CreateUserSignupInviteCodeResponse = record {
+  status : InviteStatus;
+  invite_id : text;
+  invite_code : text;
+  expires_at_ns : opt nat64;
+};
+type CreateWalletInput = record {
+  metadata : opt text;
+  agent_principal : principal;
+  label : text;
+};
+type CreateWalletResponse = record { wallet : AgentWallet };
 type EvmIntent = variant {
   ContractCall : record { to : text; value : opt text; calldata : text };
   Approve : record { token : text; amount : text; spender : text };
   Transfer : record { to : text; token : opt text; amount : text };
 };
+type FacilitatorCapabilityEntryInput = record {
+  url : text;
+  capabilities : vec X402Capability;
+};
 type FieldSource = variant { Tx; System; Aggregation; X402 };
 type GetAgentResponse = record { agent : AgentRecord };
 type GetInviteResponse = record { invite : AgentInviteView };
+type GetMyUserResponse = record { user : HumanUser };
 type GetRequestResponse = record {
   request : AgentWalletRequest;
+  audit_events_total : nat64;
   audit_events : vec AuditEvent;
 };
 type GetSignedPayloadResponse = record {
@@ -162,9 +194,19 @@ type GetSignedPayloadResponse = record {
   status : RequestStatus;
   signed_payload : SignedPayload;
 };
-type InitArgs = record { approvers : vec principal };
+type GetWalletResponse = record { wallet : AgentWallet };
+type HumanUser = record {
+  "principal" : principal;
+  updated_at_ns : nat64;
+  user_id : text;
+  display_name : opt text;
+  created_at_ns : nat64;
+};
+type InitArgs = record {
+  config : opt RuntimeConfigInput;
+  approvers : vec principal;
+};
 type InviteStatus = variant { Claimed; Revoked; Expired; Pending };
-type ListAgentsResponse = record { total : nat64; items : vec AgentRecord };
 type ListInvitesResponse = record {
   total : nat64;
   items : vec AgentInviteView;
@@ -182,6 +224,15 @@ type ListPolicyVersionsResponse = record {
   total : nat64;
   items : vec PolicyVersionRecord;
 };
+type ListUserSignupInviteCodesResponse = record {
+  total : nat64;
+  items : vec UserSignupInviteView;
+};
+type ListWalletRequestsResponse = record {
+  total : nat64;
+  items : vec AgentWalletRequest;
+};
+type ListWalletsResponse = record { total : nat64; items : vec AgentWallet };
 type PaginationInput = record { offset : opt nat64; limit : opt nat64 };
 type PendingApprovalItem = record {
   request_id : text;
@@ -246,6 +297,10 @@ type PolicyVersionRecord = record {
   version : nat64;
   policy_id : text;
 };
+type RegisterUserInput = record {
+  invite_code : opt text;
+  display_name : opt text;
+};
 type RequestIntent = record {
   evm : EvmIntent;
   method : text;
@@ -267,31 +322,67 @@ type RequestStatus = variant {
 };
 type Result = variant { Ok : AgentStatus; Err : ApiError };
 type Result_1 = variant { Ok : PolicyHead; Err : ApiError };
-type Result_10 = variant { Ok : AgentPolicyBinding; Err : ApiError };
-type Result_11 = variant { Ok : GetInviteResponse; Err : ApiError };
-type Result_12 = variant { Ok : PolicyVersionRecord; Err : ApiError };
-type Result_13 = variant { Ok : GetRequestResponse; Err : ApiError };
-type Result_14 = variant { Ok : GetSignedPayloadResponse; Err : ApiError };
-type Result_15 = variant { Ok : InviteStatus; Err : ApiError };
-type Result_16 = variant { Ok : PolicyExplain; Err : ApiError };
-type Result_17 = variant {
+type Result_10 = variant { Ok : CreateWalletResponse; Err : ApiError };
+type Result_11 = variant { Ok : GetAgentResponse; Err : ApiError };
+type Result_12 = variant { Ok : AgentPolicyBinding; Err : ApiError };
+type Result_13 = variant { Ok : GetInviteResponse; Err : ApiError };
+type Result_14 = variant { Ok : GetMyUserResponse; Err : ApiError };
+type Result_15 = variant { Ok : PolicyVersionRecord; Err : ApiError };
+type Result_16 = variant { Ok : GetRequestResponse; Err : ApiError };
+type Result_17 = variant { Ok : GetSignedPayloadResponse; Err : ApiError };
+type Result_18 = variant { Ok : GetWalletResponse; Err : ApiError };
+type Result_19 = variant {
+  Ok : ListUserSignupInviteCodesResponse;
+  Err : ApiError;
+};
+type Result_2 = variant { Ok : PolicyChangeRequestRecord; Err : ApiError };
+type Result_20 = variant { Ok : ListWalletRequestsResponse; Err : ApiError };
+type Result_21 = variant { Ok : InviteStatus; Err : ApiError };
+type Result_22 = variant { Ok : PolicyExplain; Err : ApiError };
+type Result_23 = variant {
   Ok : SubmitAgentWalletRequestResponse;
   Err : ApiError;
 };
-type Result_18 = variant { Ok : SubmitPolicyChangeResponse; Err : ApiError };
-type Result_2 = variant { Ok : PolicyChangeRequestRecord; Err : ApiError };
+type Result_24 = variant { Ok : SubmitPolicyChangeResponse; Err : ApiError };
 type Result_3 = variant { Ok : BuildX402PaymentHeaderResponse; Err : ApiError };
 type Result_4 = variant { Ok : ClaimAgentInviteResponse; Err : ApiError };
 type Result_5 = variant { Ok : RequestStatus; Err : ApiError };
 type Result_6 = variant { Ok : CreateAgentResponse; Err : ApiError };
 type Result_7 = variant { Ok : CreateAgentInviteResponse; Err : ApiError };
 type Result_8 = variant { Ok : CreatePolicyResponse; Err : ApiError };
-type Result_9 = variant { Ok : GetAgentResponse; Err : ApiError };
+type Result_9 = variant {
+  Ok : CreateUserSignupInviteCodeResponse;
+  Err : ApiError;
+};
+type RuntimeConfigInput = record {
+  max_explanation_bytes : opt nat32;
+  max_x402_payment_header_bytes : opt nat32;
+  ecdsa_key_name_candidates : opt vec text;
+  max_agent_label_bytes : opt nat32;
+  allowed_x402_networks : opt vec text;
+  replay_retention_ns : opt nat64;
+  max_active_requests_per_agent : opt nat32;
+  max_x402_payment_response_bytes : opt nat32;
+  max_x402_failure_detail_bytes : opt nat32;
+  require_signup_invite_code : opt bool;
+  max_x402_nonce_bytes : opt nat32;
+  max_dedup_key_bytes : opt nat32;
+  max_requests_per_minute_per_agent : opt nat32;
+  max_invite_label_override_bytes : opt nat32;
+  max_agent_metadata_bytes : opt nat32;
+  max_callback_failure_reason_bytes : opt nat32;
+  max_client_provided_id_bytes : opt nat32;
+  facilitator_capabilities : opt vec FacilitatorCapabilityEntryInput;
+  max_x402_payment_required_header_bytes : opt nat32;
+  dedup_retention_ns : opt nat64;
+  read_apis_public : opt bool;
+};
 type SetAgentPolicyBindingInput = record {
   policy_ids : vec text;
   agent_id : text;
 };
 type SignedPayload = record { canonical_payload : text; signature_hex : text };
+type SignupPolicyResponse = record { require_signup_invite_code : bool };
 type SimulatePolicyDecisionInput = record {
   method : text;
   policy_ids : vec text;
@@ -301,6 +392,7 @@ type SubmitAgentWalletRequestInput = record {
   explanation : text;
   intent : RequestIntent;
   dedup_key : opt text;
+  wallet_id : text;
 };
 type SubmitAgentWalletRequestResponse = record {
   request_id : text;
@@ -330,6 +422,7 @@ type SubmitX402PaymentRequestInput = record {
   payment_required_header : text;
   facilitator_url : text;
   dedup_key : opt text;
+  wallet_id : text;
 };
 type SubmitX402PaymentResultInput = record {
   request_id : text;
@@ -341,6 +434,17 @@ type SubmitX402PaymentResultInput = record {
 };
 type TxFinalityStatus = variant { Failed; Confirmed; Cancelled };
 type UpdatePolicyLifecycleInput = record { policy_id : text };
+type UserSignupInviteView = record {
+  status : InviteStatus;
+  claimed_by : opt principal;
+  claimed_at_ns : opt nat64;
+  invite_id : text;
+  updated_at_ns : nat64;
+  created_by : principal;
+  created_at_ns : nat64;
+  expires_at_ns : opt nat64;
+};
+type X402Capability = record { scheme : text; network : text };
 type X402CapabilityInput = record { scheme : text; network : text };
 type X402PaymentContext = record {
   asset : text;
@@ -369,18 +473,22 @@ service : (InitArgs) -> {
   create_agent : (CreateAgentInput) -> (Result_6);
   create_agent_invite : (CreateAgentInviteInput) -> (Result_7);
   create_policy : (CreatePolicyInput) -> (Result_8);
+  create_user_signup_invite_code : (CreateUserSignupInviteCodeInput) -> (
+      Result_9,
+    );
+  create_wallet : (CreateWalletInput) -> (Result_10);
   deactivate_policy : (UpdatePolicyLifecycleInput) -> (Result_1);
-  get_agent : (text) -> (Result_9) query;
-  get_agent_by_principal : (principal) -> (Result_9) query;
-  get_agent_policy_binding : (text) -> (Result_10) query;
-  get_invite : (text) -> (Result_11) query;
+  get_agent : (text) -> (Result_11) query;
+  get_agent_policy_binding : (text) -> (Result_12) query;
+  get_invite : (text) -> (Result_13) query;
+  get_my_user : () -> (Result_14) query;
   get_policy : (text) -> (Result_1) query;
-  get_policy_version : (text, opt nat64) -> (Result_12) query;
-  get_request : (text) -> (Result_13) query;
-  get_signed_payload : (text) -> (Result_14);
-  list_agents : (opt AgentStatus, opt PaginationInput) -> (
-      ListAgentsResponse,
-    ) query;
+  get_policy_version : (text, opt nat64) -> (Result_15) query;
+  get_request : (text, opt PaginationInput) -> (Result_16) query;
+  get_signed_payload : (text) -> (Result_17);
+  get_signup_policy : () -> (SignupPolicyResponse) query;
+  get_wallet : (text) -> (Result_18) query;
+  list_my_wallets : (opt PaginationInput) -> (ListWalletsResponse) query;
   list_pending_approvals : (opt PaginationInput) -> (
       ListPendingApprovalsResponse,
     ) query;
@@ -395,16 +503,22 @@ service : (InitArgs) -> {
   list_policy_versions : (text, opt PaginationInput) -> (
       ListPolicyVersionsResponse,
     ) query;
+  list_user_signup_invite_codes : (opt InviteStatus, opt PaginationInput) -> (
+      Result_19,
+    ) query;
+  list_wallet_requests : (text, opt PaginationInput) -> (Result_20) query;
+  register_user : (RegisterUserInput) -> (Result_14);
   revoke_agent : (text) -> (Result);
-  revoke_agent_invite : (text) -> (Result_15);
-  set_agent_policy_binding : (SetAgentPolicyBindingInput) -> (Result_10);
-  simulate_policy_decision : (SimulatePolicyDecisionInput) -> (Result_16) query;
-  submit_agent_wallet_request : (SubmitAgentWalletRequestInput) -> (Result_17);
-  submit_policy_change : (SubmitPolicyChangeInput) -> (Result_18);
+  revoke_agent_invite : (text) -> (Result_21);
+  revoke_user_signup_invite_code : (text) -> (Result_21);
+  set_agent_policy_binding : (SetAgentPolicyBindingInput) -> (Result_12);
+  simulate_policy_decision : (SimulatePolicyDecisionInput) -> (Result_22) query;
+  submit_agent_wallet_request : (SubmitAgentWalletRequestInput) -> (Result_23);
+  submit_policy_change : (SubmitPolicyChangeInput) -> (Result_24);
   submit_request_approval : (text, ApprovalDecision) -> (Result_5);
   submit_tx_finality_callback : (SubmitTxFinalityCallbackInput) -> (Result_5);
   submit_tx_hash_callback : (SubmitTxHashCallbackInput) -> (Result_5);
-  submit_x402_payment_request : (SubmitX402PaymentRequestInput) -> (Result_17);
+  submit_x402_payment_request : (SubmitX402PaymentRequestInput) -> (Result_23);
   submit_x402_payment_result : (SubmitX402PaymentResultInput) -> (Result_5);
   suspend_agent : (text) -> (Result);
 }

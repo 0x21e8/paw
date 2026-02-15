@@ -1,5 +1,68 @@
 # Learnings
 
+## 2026-02-15 - PR4 request authorization must resolve owner from `request.wallet_id`
+
+- Context: Implemented slice 4 of `docs/design/multitenant-user-wallet-plan.md` (wallet-scoped authorization across signing, callbacks, x402 result/header flow, and request reads).
+- Learning: Authorizing request actions via `request.agent_principal == caller` is unsafe in a multitenant model because wallet owners can assign agent principals that are not the owner; this creates cross-tenant action capability if ownership is not re-validated from wallet state.
+- Root cause addressed: Request actor checks and signing-principal resolution were caller-principal based, not wallet-owner based, and `get_request` query lacked tenant ownership enforcement.
+- Practical solution: Resolve request ownership from `request.wallet_id`, enforce wallet-owner checks on request mutating/read endpoints (with controller read override), keep active-agent guard bound to the wallet agent principal, and resolve ECDSA signing tuple from the request wallet record.
+
+## 2026-02-15 - PR3 request ownership must bind at wallet-ingress, not caller principal
+
+- Context: Implemented slice 3 of `docs/design/multitenant-user-wallet-plan.md` (wallet-explicit request model).
+- Learning: Once `wallet_id` becomes the request identity key, ownership and active-status checks must run before any policy/dedup/rate-limit logic to avoid principal-based ambiguity.
+- Root cause addressed: Request creation still assumed `caller -> active agent -> policy binding`, which breaks when one user owns multiple wallets and the submitting caller is not the wallet agent principal.
+- Practical solution: Require `wallet_id` on submit DTOs, enforce `ensure_active_wallet_owner` on ingress, persist `wallet_id` and `submitted_by` on `AgentWalletRequest`, and resolve policy binding via `wallet.agent_principal`.
+
+## 2026-02-15 - Principal-keyed indexing and signer derivation implicitly force single-tenant behavior
+
+- Context: Scoped changes for enabling many human users with many wallets per user.
+- Learning: In ICP canister designs, tenant assumptions can be encoded indirectly through index keys and ECDSA derivation path inputs, even when APIs look generic.
+- Root cause addressed: This codebase keyed agent lookup as `principal -> single agent_id` and derived signing keys from principal only, which collapses many-wallet ownership into one wallet/address per principal.
+- Practical solution: Move to wallet-scoped request identity (`wallet_id`), owner->many-wallet indexes, and wallet-id-based derivation paths for signing/address derivation.
+
+## 2026-02-15 - PocketIC and async e2e harnesses must avoid nested Tokio runtimes
+
+- Context: Added `tests/e2e_x402_real_http.rs` with real HTTP + local-chain execution plus PocketIC canister assertions.
+- Learning: Running PocketIC setup inside `#[tokio::test]` can panic with nested runtime errors (`Cannot start a runtime from within a runtime`).
+- Root cause addressed: PocketIC internally starts its own runtime; wrapping full scenario orchestration in an outer async runtime creates a runtime-in-runtime conflict.
+- Practical solution: Keep top-level tests synchronous (`#[test]`), create an explicit Tokio runtime for HTTP/network calls, and keep PocketIC lifecycle calls outside async runtime contexts.
+
+## 2026-02-15 - Deploy backend via explicit `icp canister install --args` flow
+
+- Context: Local deploy needed reliable backend `InitArgs` handling (`service : (InitArgs) -> { ... }`) while frontend can deploy with standard `icp deploy`.
+- Learning: With `icp-cli` `0.1`, `icp deploy` does not accept per-canister args flags, so backend initialization is safest when handled explicitly via `icp canister install --args`.
+- Root cause addressed: Backend first install requires non-anonymous `approvers`, and later upgrades require a different argument type (`post_upgrade` expects `opt RuntimeConfigInput`), so a single implicit deploy path is brittle.
+- Practical solution: Add `scripts/deploy-local.sh` to create canisters, deploy frontend, then install backend in `auto` mode with `InitArgs` on first install and `(null)` on upgrades by default.
+
+## 2026-02-15 - Post-await state must be revalidated before persistence in async canister flows
+
+- Context: Hardened `get_signed_payload` and `build_x402_payment_header` against stale async writes.
+- Learning: In canister async handlers, reading mutable request state before an `await` and persisting it afterward can resurrect terminalized requests if the state changed during the await window.
+- Root cause addressed: Stale pre-await snapshots were being written back after signing, which could overwrite a newer terminal status.
+- Practical solution: Move post-sign persistence into guarded helpers that re-fetch current state, enforce `Approved` preconditions, and fail closed if status changed.
+
+## 2026-02-15 - Centralized runtime config reduces security drift across environments
+
+- Context: Added environment-configurable runtime settings for x402 and replay behavior.
+- Learning: Security-sensitive constants (network allowlists, retention windows, payload limits, key candidates) become drift-prone when duplicated across modules as literals.
+- Root cause addressed: x402 network validation and replay windows were not consistently driven by a single configuration source.
+- Practical solution: Introduce persisted `RuntimeConfig` in stable memory, set from init args with validation, and wire x402 network selection, field-size limits, ECDSA key candidates, and replay TTL lookups to that object.
+
+## 2026-02-15 - ICP security skill needs explicit Rust canister deep checks
+
+- Context: Expanded the existing `icp-security-review` skill with a dedicated Rust-focused review pass.
+- Learning: A generic ICP checklist misses recurring Rust canister failure modes unless they are explicitly called out (borrow-across-`await`, panic-prone callbacks, arithmetic safety, endpoint surface drift, and `unsafe` hotspots).
+- Root cause addressed: Review quality varied when Rust-specific concerns were implied but not operationalized in the skill workflow.
+- Practical solution: Add Rust-specific workflow steps, Rust red flags, and a deep-dive control section with concrete triage `rg` patterns.
+
+## 2026-02-15 - ICP security review baseline synthesized from DFINITY security docs
+
+- Context: Built an `icp-security-review` skill from all markdown files under `docs/building-apps/security` in `dfinity/portal`.
+- Learning: ICP reviews miss high-impact issues when checklists are not explicitly organized around ICP-specific failure modes (certified queries, inter-canister async traps/reentrancy, upgrade/timer/stable-memory hazards, outcall determinism, governance decentralization, and cycles-drain controls).
+- Root cause addressed: Security reviews were likely to be inconsistent and reviewer-dependent without a standardized ICP-tailored control map.
+- Practical solution: Created a workflow-driven skill with a source-mapped control reference so reviews consistently collect evidence, prioritize exploitable findings, and include remediation plus validation tests.
+
 ## 2026-02-15 - Forcing `POCKET_IC_BIN` in pre-commit can deadlock test startup
 
 - Context: `cargo test` passed consistently when PocketIC binary resolution was left to the `pocket-ic` crate, but pre-commit intermittently hung after forcing `POCKET_IC_BIN` to a discovered binary path.
@@ -159,3 +222,50 @@
 - Learning: Tying spend-window bucket keys to request creation time (not callback time) provided deterministic bucket identity across status transitions and avoided drift between reserve and terminal adjustments.
 - Root cause addressed: Using transition callback timestamps for bucketing can shift requests across windows and break reserve-release accounting.
 - Practical solution: Reserve at `Approved`, settle on `Confirmed|PaidAndDelivered`, release on other terminal states, and key aggregates as `policy_id::aggregation_id::group_key::bucket_start_ns`.
+
+## 2026-02-15 - P1 security hardening for x402 policy context, input limits, audit pagination, and agent abuse controls
+
+- Context: Implemented P1 hardening tasks from `tasks.md` across policy evaluation, request APIs, runtime config, and stable-state controls.
+- Learning: Treating x402 policy fields as first-class evaluation context (`PolicyEvalContext { tx, x402 }`) lets mixed tx/x402 policy rules stay deterministic while preserving fail-closed behavior whenever x402 context is absent.
+- Root cause addressed: Previous policy evaluation only read tx fields, so x402 conditions were silently non-functional and could not enforce resource/network/asset/payee/amount guardrails.
+- Practical solution: Add explicit `FieldSource::X402` field resolution, pass x402 context into x402 request evaluation, and cover Eq/In/NotIn/Lte/Gte plus missing-context deny behavior with unit and e2e tests.
+
+- Context: Non-x402 user-controlled strings and IDs previously had no centralized size limits, and abusive agents could drive expensive flows repeatedly.
+- Learning: Combining runtime-configured byte limits with stable per-agent usage windows gives one place to tune abuse resistance without patching business logic.
+- Root cause addressed: Unbounded string inputs increase cycles/storage risk, and missing per-agent throttling allows burst abuse against policy/signing/x402 paths.
+- Practical solution: Introduce `validate_field_size` for non-x402 boundaries, add configurable limits and trusted facilitator capability registry to `RuntimeConfig`, persist per-agent rate windows in stable memory, and enforce request-rate + active-request ceilings before expensive operations.
+
+## 2026-02-15 - P2 maintainability and reliability hardening for schema lifecycle, request-path reuse, and policy-binding canonicalization
+
+- Context: Implemented P2 tasks from `tasks.md` covering schema versioning, upgrade reliability, handler deduplication, pagination consistency, and binding/error-mapping consolidation.
+- Learning: Introducing an explicit stable schema version cell plus deterministic migrations makes policy/binding model transitions auditable and safer than relying on implicit stable-structure initialization.
+- Root cause addressed: Without explicit schema lifecycle state, upgrades that reshape authority paths (for example, legacy `AgentRecord.policy_binding`) can leave ambiguous or partially migrated runtime behavior.
+- Practical solution: Add `SCHEMA_VERSION` stable state with `ensure_schema_version()` and migrate legacy per-agent binding fields into authoritative `AgentPolicyBinding` records while clearing legacy fields.
+
+- Context: Request submission and actor-authorization logic had duplicated implementations across standard and x402 paths.
+- Learning: Reusing a single request-creation pipeline and a single auth-rejection audit guard preserves deterministic reason codes while shrinking surface area for divergence bugs.
+- Root cause addressed: Copy-pasted policy-load mapping, dedup/audit logic, and unauthorized-caller checks can drift over time and cause path-specific behavior regressions.
+- Practical solution: Extract `create_request_with_policy`, `ensure_request_actor_with_audit`, and shared pagination resolution (`api::pagination::resolve_pagination`), then route both request paths and list/query handlers through those helpers with regression coverage.
+
+## 2026-02-15 - PR1 multitenant onboarding foundation (users, wallets, signup invites)
+
+- Context: Implemented the first slice of `docs/design/multitenant-user-wallet-plan.md` without changing the existing request submission/signing flow yet.
+- Learning: Making `register_user` idempotent by returning the existing `HumanUser` record eliminates invite-consumption edge cases and keeps client retries deterministic under network retries.
+- Root cause addressed: A strict "already registered" error path complicates retry semantics and risks unnecessary support burden when frontends retry onboarding calls.
+- Practical solution: Add principal-indexed user lookup in stable storage and short-circuit second registration attempts to the persisted user record.
+
+- Context: Signup invite codes needed to be secure and operationally manageable before wallet self-service could be opened safely.
+- Learning: Separate signup-invite records (`code_hash` at rest, status machine, optional expiry) from agent invites to avoid overloading old onboarding semantics and to keep controller governance explicit.
+- Root cause addressed: Reusing existing agent invite storage would conflate old controller-managed agent creation with new human-user admission control.
+- Practical solution: Introduce dedicated stable maps/indexes/counters for user signup invites (including hash index and pending index), plus controller-only create/revoke/list APIs and runtime gating via `require_signup_invite_code`.
+
+## 2026-02-15 - PR2 wallet-scoped derivation and deterministic EVM address persistence
+
+- Context: Implemented slice 2 of `docs/design/multitenant-user-wallet-plan.md` to make wallet identity affect both ECDSA derivation and wallet address assignment.
+- Learning: For multitenant ICP wallets, deriving addresses/signatures from `(owner_principal, agent_principal)` is the minimal deterministic boundary that prevents same-owner multi-wallet key collisions.
+- Root cause addressed: Principal-only derivation and empty `evm_address` persistence meant wallet records had no deterministic on-chain identity and could collapse keyspace across wallets.
+- Practical solution: Add shared wallet derivation-path helpers, derive and persist `evm_address` at wallet creation via `ecdsa_public_key`, and route signing through the same tuple-based derivation helper.
+- Context: Bringing `k256` for SEC1 decompression initially broke wasm test builds.
+- Learning: `k256` default features pull `std`/RNG dependencies that fail on `wasm32-unknown-unknown` without JS entropy wiring.
+- Root cause addressed: Default `k256` feature set transitively enabled `getrandom` behavior incompatible with this canister target.
+- Practical solution: Pin `k256` with `default-features = false` and enable only `arithmetic`, which is sufficient for SEC1 public-key decode + uncompressed point export in canister builds.

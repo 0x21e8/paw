@@ -35,6 +35,7 @@ impl ReasonCode {
     pub const UNAUTHORIZED_APPROVER: &'static str = "unauthorized_approver";
     pub const UNAUTHORIZED_SIGNER: &'static str = "unauthorized_signer";
     pub const UNAUTHORIZED_CALLBACK_CALLER: &'static str = "unauthorized_callback_caller";
+    pub const UNAUTHORIZED_WALLET_OWNER: &'static str = "unauthorized_wallet_owner";
     pub const REQUEST_NOT_FOUND: &'static str = "request_not_found";
     pub const REQUEST_CREATED: &'static str = "request_created";
     pub const DUPLICATE_DEDUP_KEY: &'static str = "duplicate_dedup_key";
@@ -82,6 +83,7 @@ impl ReasonCode {
     pub const AGENT_ALREADY_EXISTS_FOR_PRINCIPAL: &'static str =
         "agent_already_exists_for_principal";
     pub const AGENT_NOT_ACTIVE: &'static str = "agent_not_active";
+    pub const ANONYMOUS_PRINCIPAL_NOT_ALLOWED: &'static str = "anonymous_principal_not_allowed";
     pub const INVITE_NOT_FOUND: &'static str = "invite_not_found";
     pub const INVITE_SECRET_GENERATION_FAILED: &'static str = "invite_secret_generation_failed";
     pub const INVITE_SECRET_MISMATCH: &'static str = "invite_secret_mismatch";
@@ -89,6 +91,16 @@ impl ReasonCode {
     pub const INVITE_EXPIRED: &'static str = "invite_expired";
     pub const INVITE_REVOKED: &'static str = "invite_revoked";
     pub const INVITE_ALREADY_CLAIMED: &'static str = "invite_already_claimed";
+    pub const USER_ALREADY_REGISTERED: &'static str = "user_already_registered";
+    pub const USER_NOT_FOUND: &'static str = "user_not_found";
+    pub const WALLET_NOT_FOUND: &'static str = "wallet_not_found";
+    pub const WALLET_ALREADY_EXISTS_FOR_AGENT_PRINCIPAL: &'static str =
+        "wallet_already_exists_for_agent_principal";
+    pub const SIGNUP_INVITE_REQUIRED: &'static str = "signup_invite_required";
+    pub const SIGNUP_INVITE_NOT_FOUND: &'static str = "signup_invite_not_found";
+    pub const SIGNUP_INVITE_ALREADY_CLAIMED: &'static str = "signup_invite_already_claimed";
+    pub const SIGNUP_INVITE_REVOKED: &'static str = "signup_invite_revoked";
+    pub const SIGNUP_INVITE_EXPIRED: &'static str = "signup_invite_expired";
     pub const POLICY_CHANGE_NOT_FOUND: &'static str = "policy_change_not_found";
     pub const POLICY_CHANGE_NOT_PENDING: &'static str = "policy_change_not_pending";
     pub const POLICY_CHANGE_SUBMITTED: &'static str = "policy_change_submitted";

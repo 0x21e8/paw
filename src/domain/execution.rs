@@ -234,6 +234,8 @@ mod tests {
     fn sample_request() -> AgentWalletRequest {
         AgentWalletRequest {
             id: "req-00000000000000000001".to_string(),
+            wallet_id: "wlt-00000000000000000001".to_string(),
+            submitted_by: Principal::anonymous(),
             agent_principal: Principal::anonymous(),
             intent: RequestIntent {
                 method: "eth_sendTransaction".to_string(),

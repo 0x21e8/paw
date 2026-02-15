@@ -38,6 +38,25 @@ impl InviteStatus {
     }
 }
 
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SignupInviteStatus {
+    Pending,
+    Claimed,
+    Revoked,
+    Expired,
+}
+
+impl SignupInviteStatus {
+    pub fn as_reason_fragment(&self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Claimed => "claimed",
+            Self::Revoked => "revoked",
+            Self::Expired => "expired",
+        }
+    }
+}
+
 #[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct AgentRecord {
     pub agent_id: String,
@@ -87,6 +106,53 @@ pub struct AgentInviteView {
     pub updated_at_ns: u64,
 }
 
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct HumanUser {
+    pub user_id: String,
+    pub principal: Principal,
+    pub display_name: Option<String>,
+    pub created_at_ns: u64,
+    pub updated_at_ns: u64,
+}
+
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct AgentWallet {
+    pub wallet_id: String,
+    pub owner_principal: Principal,
+    pub agent_principal: Principal,
+    pub label: String,
+    pub metadata: Option<String>,
+    pub status: AgentStatus,
+    pub evm_address: String,
+    pub created_at_ns: u64,
+    pub updated_at_ns: u64,
+}
+
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct UserSignupInvite {
+    pub invite_id: String,
+    pub code_hash: String,
+    pub created_by: Principal,
+    pub status: SignupInviteStatus,
+    pub expires_at_ns: Option<u64>,
+    pub claimed_by: Option<Principal>,
+    pub claimed_at_ns: Option<u64>,
+    pub created_at_ns: u64,
+    pub updated_at_ns: u64,
+}
+
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct UserSignupInviteView {
+    pub invite_id: String,
+    pub created_by: Principal,
+    pub status: SignupInviteStatus,
+    pub expires_at_ns: Option<u64>,
+    pub claimed_by: Option<Principal>,
+    pub claimed_at_ns: Option<u64>,
+    pub created_at_ns: u64,
+    pub updated_at_ns: u64,
+}
+
 impl AgentInvite {
     pub fn to_view(&self) -> AgentInviteView {
         AgentInviteView {
@@ -101,6 +167,21 @@ impl AgentInvite {
             claimed_by: self.claimed_by,
             claimed_at_ns: self.claimed_at_ns,
             revoked_at_ns: self.revoked_at_ns,
+            created_at_ns: self.created_at_ns,
+            updated_at_ns: self.updated_at_ns,
+        }
+    }
+}
+
+impl UserSignupInvite {
+    pub fn to_view(&self) -> UserSignupInviteView {
+        UserSignupInviteView {
+            invite_id: self.invite_id.clone(),
+            created_by: self.created_by,
+            status: self.status.clone(),
+            expires_at_ns: self.expires_at_ns,
+            claimed_by: self.claimed_by,
+            claimed_at_ns: self.claimed_at_ns,
             created_at_ns: self.created_at_ns,
             updated_at_ns: self.updated_at_ns,
         }
@@ -148,6 +229,24 @@ impl AgentInvite {
     }
 }
 
+impl UserSignupInvite {
+    pub fn transition_to(
+        &mut self,
+        target_status: SignupInviteStatus,
+        updated_at_ns: u64,
+    ) -> Result<(), TransitionError> {
+        if !is_valid_signup_invite_transition(&self.status, &target_status) {
+            return Err(TransitionError {
+                reason_code: invalid_signup_invite_transition_reason(&self.status, &target_status),
+            });
+        }
+
+        self.status = target_status;
+        self.updated_at_ns = updated_at_ns;
+        Ok(())
+    }
+}
+
 pub fn is_valid_agent_transition(from: &AgentStatus, to: &AgentStatus) -> bool {
     matches!(
         (from, to),
@@ -183,6 +282,29 @@ pub fn invalid_invite_transition_reason(from: &InviteStatus, to: &InviteStatus) 
     )
 }
 
+pub fn is_valid_signup_invite_transition(
+    from: &SignupInviteStatus,
+    to: &SignupInviteStatus,
+) -> bool {
+    matches!(
+        (from, to),
+        (SignupInviteStatus::Pending, SignupInviteStatus::Claimed)
+            | (SignupInviteStatus::Pending, SignupInviteStatus::Revoked)
+            | (SignupInviteStatus::Pending, SignupInviteStatus::Expired)
+    )
+}
+
+pub fn invalid_signup_invite_transition_reason(
+    from: &SignupInviteStatus,
+    to: &SignupInviteStatus,
+) -> String {
+    format!(
+        "invalid_transition::signup_invite_{}_{}",
+        from.as_reason_fragment(),
+        to.as_reason_fragment()
+    )
+}
+
 pub fn hash_invite_secret(secret: &str) -> String {
     let digest = Sha256::digest(secret.as_bytes());
     format!("0x{}", hex_bytes(digest.as_slice()))
@@ -198,6 +320,18 @@ pub fn build_invite_secret(random_seed: &[u8], invite_id: &str) -> String {
     hasher.update(invite_id.as_bytes());
     let digest = hasher.finalize();
     format!("0x{}", hex_bytes(digest.as_slice()))
+}
+
+pub fn hash_signup_invite_code(code: &str) -> String {
+    hash_invite_secret(code)
+}
+
+pub fn verify_signup_invite_code(expected_hash: &str, candidate_code: &str) -> bool {
+    verify_invite_secret(expected_hash, candidate_code)
+}
+
+pub fn build_signup_invite_code(random_seed: &[u8], invite_id: &str) -> String {
+    build_invite_secret(random_seed, invite_id)
 }
 
 fn hex_bytes(bytes: &[u8]) -> String {

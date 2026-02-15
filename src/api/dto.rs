@@ -1,7 +1,10 @@
 use candid::{CandidType, Principal};
 use serde::{Deserialize, Serialize};
 
-use crate::domain::agent::{AgentInviteView, AgentRecord};
+use crate::config::RuntimeConfigInput;
+use crate::domain::agent::{
+    AgentInviteView, AgentRecord, AgentWallet, HumanUser, UserSignupInviteView,
+};
 use crate::domain::audit::AuditEvent;
 use crate::domain::execution::TxFinalityStatus;
 use crate::domain::policy::{
@@ -10,15 +13,87 @@ use crate::domain::policy::{
 };
 use crate::domain::request::{AgentWalletRequest, RequestIntent, RequestStatus};
 
-pub use crate::domain::agent::{AgentStatus, InviteStatus};
+pub use crate::domain::agent::{AgentStatus, InviteStatus, SignupInviteStatus};
 
 #[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct InitArgs {
     pub approvers: Vec<Principal>,
+    #[serde(default)]
+    pub config: Option<RuntimeConfigInput>,
+}
+
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct RegisterUserInput {
+    pub display_name: Option<String>,
+    pub invite_code: Option<String>,
+}
+
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct RegisterUserResponse {
+    pub user: HumanUser,
+}
+
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct GetMyUserResponse {
+    pub user: HumanUser,
+}
+
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct SignupPolicyResponse {
+    pub require_signup_invite_code: bool,
+}
+
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct CreateWalletInput {
+    pub agent_principal: Principal,
+    pub label: String,
+    pub metadata: Option<String>,
+}
+
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct CreateWalletResponse {
+    pub wallet: AgentWallet,
+}
+
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct GetWalletResponse {
+    pub wallet: AgentWallet,
+}
+
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct ListWalletsResponse {
+    pub items: Vec<AgentWallet>,
+    pub total: u64,
+}
+
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct ListWalletRequestsResponse {
+    pub items: Vec<AgentWalletRequest>,
+    pub total: u64,
+}
+
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct CreateUserSignupInviteCodeInput {
+    pub expires_at_ns: Option<u64>,
+}
+
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct CreateUserSignupInviteCodeResponse {
+    pub invite_id: String,
+    pub invite_code: String,
+    pub status: SignupInviteStatus,
+    pub expires_at_ns: Option<u64>,
+}
+
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct ListUserSignupInviteCodesResponse {
+    pub items: Vec<UserSignupInviteView>,
+    pub total: u64,
 }
 
 #[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct SubmitAgentWalletRequestInput {
+    pub wallet_id: String,
     pub intent: RequestIntent,
     pub explanation: String,
     pub dedup_key: Option<String>,
@@ -36,6 +111,7 @@ pub struct SubmitAgentWalletRequestResponse {
 pub struct GetRequestResponse {
     pub request: AgentWalletRequest,
     pub audit_events: Vec<AuditEvent>,
+    pub audit_events_total: u64,
 }
 
 #[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -153,6 +229,7 @@ pub struct ControllerCancelRequestInput {
 
 #[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct SubmitX402PaymentRequestInput {
+    pub wallet_id: String,
     pub resource_origin: String,
     pub payment_required_header: String,
     pub facilitator_url: String,

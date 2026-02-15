@@ -13,4 +13,16 @@ canisters:
           - name: "crate:version"
             value: 1.0.0
 
+  - name: frontend
+    recipe:
+      type: "@dfinity/asset-canister@v2.1.0"
+      configuration:
+        build:
+          - npm --prefix frontend install
+          - npm --prefix frontend run build
+        dir: frontend/dist
 
+networks:
+  - name: local
+    mode: managed
+    ii: true

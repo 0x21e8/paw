@@ -2,6 +2,7 @@ use candid::{CandidType, Principal};
 use serde::{Deserialize, Serialize};
 
 use crate::domain::execution::TxContext;
+use crate::domain::request::X402PaymentContext;
 
 #[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub enum ChainType {
@@ -192,10 +193,15 @@ enum FieldValue {
     Nat(u128),
 }
 
+pub struct PolicyEvalContext<'a> {
+    pub tx: &'a TxContext,
+    pub x402: Option<&'a X402PaymentContext>,
+}
+
 pub fn evaluate_policy_specs(
     method: &str,
     specs: &[(String, &PolicySpec)],
-    ctx: &TxContext,
+    ctx: &PolicyEvalContext<'_>,
 ) -> PolicyExplain {
     let mut matched_rules = Vec::new();
     let mut failed_conditions = Vec::new();
@@ -266,7 +272,7 @@ pub fn evaluate_policy_specs(
 
 fn condition_matches(
     cond: &PolicyCondition,
-    ctx: &TxContext,
+    ctx: &PolicyEvalContext<'_>,
     spec: &PolicySpec,
     failed_conditions: &mut Vec<String>,
     rule_id: &str,
@@ -366,17 +372,34 @@ fn resolve_condition_set<'a>(spec: &'a PolicySpec, set_id: &str) -> &'a [String]
         .unwrap_or(&[])
 }
 
-fn read_field_value(cond: &PolicyCondition, ctx: &TxContext) -> Option<FieldValue> {
+fn read_field_value(cond: &PolicyCondition, ctx: &PolicyEvalContext<'_>) -> Option<FieldValue> {
     match cond.field_source {
-        FieldSource::Tx => match cond.field.as_str() {
-            "method" => Some(FieldValue::Text(ctx.method.clone())),
-            "chain_id" => Some(FieldValue::Nat(ctx.chain_id as u128)),
-            "to" => ctx.to.clone().map(FieldValue::Text),
-            "token" => ctx.token.clone().map(FieldValue::Text),
-            "amount" => ctx.amount.map(FieldValue::Nat),
-            "selector" => ctx.selector.clone().map(FieldValue::Text),
-            _ => None,
-        },
+        FieldSource::Tx => read_tx_field(cond.field.as_str(), ctx.tx),
+        FieldSource::X402 => read_x402_field(cond.field.as_str(), ctx.x402),
+        _ => None,
+    }
+}
+
+fn read_tx_field(field: &str, tx: &TxContext) -> Option<FieldValue> {
+    match field {
+        "method" => Some(FieldValue::Text(tx.method.clone())),
+        "chain_id" => Some(FieldValue::Nat(tx.chain_id as u128)),
+        "to" => tx.to.clone().map(FieldValue::Text),
+        "token" => tx.token.clone().map(FieldValue::Text),
+        "amount" => tx.amount.map(FieldValue::Nat),
+        "selector" => tx.selector.clone().map(FieldValue::Text),
+        _ => None,
+    }
+}
+
+fn read_x402_field(field: &str, x402: Option<&X402PaymentContext>) -> Option<FieldValue> {
+    let x402 = x402?;
+    match field {
+        "resource_origin" => Some(FieldValue::Text(x402.resource_origin.clone())),
+        "network" => Some(FieldValue::Text(x402.network.clone())),
+        "asset" => Some(FieldValue::Text(x402.asset.clone())),
+        "pay_to" => Some(FieldValue::Text(x402.pay_to.clone())),
+        "amount" => Some(FieldValue::Nat(x402.amount)),
         _ => None,
     }
 }
@@ -385,10 +408,11 @@ fn read_field_value(cond: &PolicyCondition, ctx: &TxContext) -> Option<FieldValu
 mod tests {
     use super::{
         evaluate_policy_specs, ChainType, ConditionOperator, ConditionSet, ConditionValue,
-        FieldSource, PolicyAction, PolicyCondition, PolicyDecision, PolicyLifecycleStatus,
-        PolicyRule, PolicySpec,
+        FieldSource, PolicyAction, PolicyCondition, PolicyDecision, PolicyEvalContext,
+        PolicyLifecycleStatus, PolicyRule, PolicySpec,
     };
     use crate::domain::execution::TxContext;
+    use crate::domain::request::{X402PaymentContext, X402RetryArtifacts};
 
     fn tx_context(method: &str, amount: u128) -> TxContext {
         TxContext {
@@ -398,6 +422,30 @@ mod tests {
             token: None,
             amount: Some(amount),
             selector: None,
+        }
+    }
+
+    fn eval_ctx<'a>(tx: &'a TxContext) -> PolicyEvalContext<'a> {
+        PolicyEvalContext { tx, x402: None }
+    }
+
+    fn x402_eval_ctx<'a>(tx: &'a TxContext, x402: &'a X402PaymentContext) -> PolicyEvalContext<'a> {
+        PolicyEvalContext {
+            tx,
+            x402: Some(x402),
+        }
+    }
+
+    fn x402_context() -> X402PaymentContext {
+        X402PaymentContext {
+            resource_origin: "https://api.example.com".to_string(),
+            network: "eip155:8453".to_string(),
+            asset: "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48".to_string(),
+            pay_to: "0x1111111111111111111111111111111111111111".to_string(),
+            amount: 500,
+            max_timeout_seconds: 30,
+            facilitator_url: "https://facilitator.example".to_string(),
+            retry_artifacts: X402RetryArtifacts::default(),
         }
     }
 
@@ -450,7 +498,7 @@ mod tests {
                 ("policy-a".to_string(), &policy_allow),
                 ("policy-b".to_string(), &policy_deny),
             ],
-            &tx_context("eth_sendTransaction", 800),
+            &eval_ctx(&tx_context("eth_sendTransaction", 800)),
         );
 
         assert_eq!(explain.decision, PolicyDecision::Deny);
@@ -475,7 +523,7 @@ mod tests {
         let explain = evaluate_policy_specs(
             "eth_sendTransaction",
             &[("policy-a".to_string(), &spec)],
-            &tx_context("eth_sendTransaction", 100),
+            &eval_ctx(&tx_context("eth_sendTransaction", 100)),
         );
 
         assert_eq!(explain.decision, PolicyDecision::Deny);
@@ -497,7 +545,7 @@ mod tests {
         let explain = evaluate_policy_specs(
             "eth_sendTransaction",
             &[("policy-a".to_string(), &spec)],
-            &tx_context("eth_sendTransaction", 999),
+            &eval_ctx(&tx_context("eth_sendTransaction", 999)),
         );
 
         assert_eq!(explain.decision, PolicyDecision::Escalate);
@@ -532,7 +580,7 @@ mod tests {
         let explain = evaluate_policy_specs(
             "eth_sendTransaction",
             &[("policy-a".to_string(), &spec)],
-            &tx_context("eth_sendTransaction", 1),
+            &eval_ctx(&tx_context("eth_sendTransaction", 1)),
         );
 
         assert_eq!(explain.decision, PolicyDecision::Deny);
@@ -550,5 +598,147 @@ mod tests {
             "Active".to_string()
         );
         assert_eq!(format!("{:?}", ChainType::Evm), "Evm".to_string());
+    }
+
+    #[test]
+    fn x402_text_conditions_support_eq_in_and_not_in() {
+        let spec = PolicySpec {
+            rules: vec![PolicyRule {
+                id: "allow_x402_text".to_string(),
+                method: "eth_sendTransaction".to_string(),
+                action: PolicyAction::Allow,
+                require_approval: false,
+                conditions: vec![
+                    PolicyCondition {
+                        field_source: FieldSource::X402,
+                        field: "resource_origin".to_string(),
+                        operator: ConditionOperator::Eq,
+                        value: ConditionValue::Text("https://api.example.com".to_string()),
+                    },
+                    PolicyCondition {
+                        field_source: FieldSource::X402,
+                        field: "network".to_string(),
+                        operator: ConditionOperator::In,
+                        value: ConditionValue::TextList(vec![
+                            "eip155:1".to_string(),
+                            "eip155:8453".to_string(),
+                        ]),
+                    },
+                    PolicyCondition {
+                        field_source: FieldSource::X402,
+                        field: "asset".to_string(),
+                        operator: ConditionOperator::NotIn,
+                        value: ConditionValue::TextList(vec![
+                            "0x0000000000000000000000000000000000000000".to_string(),
+                        ]),
+                    },
+                    PolicyCondition {
+                        field_source: FieldSource::X402,
+                        field: "pay_to".to_string(),
+                        operator: ConditionOperator::Eq,
+                        value: ConditionValue::Text(
+                            "0x1111111111111111111111111111111111111111".to_string(),
+                        ),
+                    },
+                ],
+            }],
+            condition_sets: vec![],
+            aggregations: vec![],
+        };
+
+        let tx = tx_context("eth_sendTransaction", 1);
+        let x402 = x402_context();
+        let explain = evaluate_policy_specs(
+            "eth_sendTransaction",
+            &[("policy-x402".to_string(), &spec)],
+            &x402_eval_ctx(&tx, &x402),
+        );
+
+        assert_eq!(explain.decision, PolicyDecision::AutoApprove);
+        assert_eq!(explain.reason_code, "policy_allow::matched");
+        assert!(explain.failed_conditions.is_empty());
+    }
+
+    #[test]
+    fn x402_amount_conditions_support_lte_and_gte() {
+        let spec = PolicySpec {
+            rules: vec![
+                PolicyRule {
+                    id: "allow_x402_amount".to_string(),
+                    method: "eth_sendTransaction".to_string(),
+                    action: PolicyAction::Allow,
+                    require_approval: false,
+                    conditions: vec![PolicyCondition {
+                        field_source: FieldSource::X402,
+                        field: "amount".to_string(),
+                        operator: ConditionOperator::Lte,
+                        value: ConditionValue::Nat(500),
+                    }],
+                },
+                PolicyRule {
+                    id: "deny_x402_amount".to_string(),
+                    method: "eth_sendTransaction".to_string(),
+                    action: PolicyAction::Deny,
+                    require_approval: false,
+                    conditions: vec![PolicyCondition {
+                        field_source: FieldSource::X402,
+                        field: "amount".to_string(),
+                        operator: ConditionOperator::Gte,
+                        value: ConditionValue::Nat(501),
+                    }],
+                },
+            ],
+            condition_sets: vec![],
+            aggregations: vec![],
+        };
+
+        let tx = tx_context("eth_sendTransaction", 1);
+        let x402 = x402_context();
+        let explain = evaluate_policy_specs(
+            "eth_sendTransaction",
+            &[("policy-x402".to_string(), &spec)],
+            &x402_eval_ctx(&tx, &x402),
+        );
+
+        assert_eq!(explain.decision, PolicyDecision::AutoApprove);
+        assert_eq!(explain.reason_code, "policy_allow::matched");
+        assert_eq!(
+            explain.failed_conditions,
+            vec!["deny_x402_amount::x402.amount::gte".to_string()]
+        );
+    }
+
+    #[test]
+    fn x402_condition_without_context_fails_closed() {
+        let spec = PolicySpec {
+            rules: vec![PolicyRule {
+                id: "allow_x402_requires_context".to_string(),
+                method: "eth_sendTransaction".to_string(),
+                action: PolicyAction::Allow,
+                require_approval: false,
+                conditions: vec![PolicyCondition {
+                    field_source: FieldSource::X402,
+                    field: "network".to_string(),
+                    operator: ConditionOperator::Eq,
+                    value: ConditionValue::Text("eip155:8453".to_string()),
+                }],
+            }],
+            condition_sets: vec![],
+            aggregations: vec![],
+        };
+
+        let tx = tx_context("eth_sendTransaction", 1);
+        let explain = evaluate_policy_specs(
+            "eth_sendTransaction",
+            &[("policy-x402".to_string(), &spec)],
+            &eval_ctx(&tx),
+        );
+
+        assert_eq!(explain.decision, PolicyDecision::Deny);
+        assert_eq!(explain.reason_code, "policy_default_deny");
+        assert_eq!(
+            explain.failed_conditions,
+            vec!["allow_x402_requires_context::x402.network::eq".to_string()]
+        );
     }
 }

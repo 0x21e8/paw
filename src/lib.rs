@@ -9,14 +9,15 @@ use crate::api::dto::{
     CreatePolicyInput, CreatePolicyResponse, CreateUserSignupInviteCodeInput,
     CreateUserSignupInviteCodeResponse, CreateWalletInput, CreateWalletResponse, GetAgentResponse,
     GetInviteResponse, GetMyUserResponse, GetRequestResponse, GetWalletResponse, InitArgs,
-    ListAgentsResponse, ListInvitesResponse, ListPendingApprovalsResponse, ListPoliciesResponse,
+    ListInvitesResponse, ListPendingApprovalsResponse, ListPoliciesResponse,
     ListPolicyChangeRequestsResponse, ListPolicyVersionsResponse,
-    ListUserSignupInviteCodesResponse, ListWalletsResponse, PaginationInput, PendingApprovalItem,
-    RegisterUserInput, RegisterUserResponse, SetAgentPolicyBindingInput,
-    SimulatePolicyDecisionInput, SubmitAgentWalletRequestInput, SubmitAgentWalletRequestResponse,
-    SubmitPolicyChangeInput, SubmitPolicyChangeResponse, SubmitTxFinalityCallbackInput,
-    SubmitTxHashCallbackInput, SubmitX402PaymentRequestInput, SubmitX402PaymentResultInput,
-    UpdatePolicyLifecycleInput, X402PaymentFailureSource, X402PaymentResult,
+    ListUserSignupInviteCodesResponse, ListWalletRequestsResponse, ListWalletsResponse,
+    PaginationInput, PendingApprovalItem, RegisterUserInput, RegisterUserResponse,
+    SetAgentPolicyBindingInput, SignupPolicyResponse, SimulatePolicyDecisionInput,
+    SubmitAgentWalletRequestInput, SubmitAgentWalletRequestResponse, SubmitPolicyChangeInput,
+    SubmitPolicyChangeResponse, SubmitTxFinalityCallbackInput, SubmitTxHashCallbackInput,
+    SubmitX402PaymentRequestInput, SubmitX402PaymentResultInput, UpdatePolicyLifecycleInput,
+    X402PaymentFailureSource, X402PaymentResult,
 };
 use crate::api::pagination::{resolve_pagination, DEFAULT_PAGE_LIMIT};
 use crate::config::{RuntimeConfig, RuntimeConfigInput};
@@ -158,6 +159,11 @@ fn get_my_user() -> ApiResult<GetMyUserResponse> {
     get_my_user_internal(ic_cdk::api::msg_caller())
 }
 
+#[ic_cdk::query]
+fn get_signup_policy() -> SignupPolicyResponse {
+    get_signup_policy_internal()
+}
+
 #[ic_cdk::update]
 async fn create_wallet(input: CreateWalletInput) -> ApiResult<CreateWalletResponse> {
     create_wallet_internal(ic_cdk::api::msg_caller(), ic_cdk::api::time(), input).await
@@ -171,6 +177,14 @@ fn list_my_wallets(pagination: Option<PaginationInput>) -> ListWalletsResponse {
 #[ic_cdk::query]
 fn get_wallet(wallet_id: String) -> ApiResult<GetWalletResponse> {
     get_wallet_internal(ic_cdk::api::msg_caller(), wallet_id)
+}
+
+#[ic_cdk::query]
+fn list_wallet_requests(
+    wallet_id: String,
+    pagination: Option<PaginationInput>,
+) -> ApiResult<ListWalletRequestsResponse> {
+    list_wallet_requests_internal(ic_cdk::api::msg_caller(), wallet_id, pagination)
 }
 
 #[ic_cdk::update]
@@ -428,19 +442,6 @@ fn get_agent(agent_id: String) -> ApiResult<GetAgentResponse> {
 }
 
 #[ic_cdk::query]
-fn get_agent_by_principal(principal: Principal) -> ApiResult<GetAgentResponse> {
-    get_agent_by_principal_internal(principal)
-}
-
-#[ic_cdk::query]
-fn list_agents(
-    status: Option<AgentStatus>,
-    pagination: Option<PaginationInput>,
-) -> ListAgentsResponse {
-    list_agents_internal(status, pagination)
-}
-
-#[ic_cdk::query]
 fn get_invite(invite_id: String) -> ApiResult<GetInviteResponse> {
     get_invite_internal(ic_cdk::api::time(), invite_id)
 }
@@ -479,7 +480,7 @@ fn create_request_with_policy(
 
     if let Some(dedup_key_value) = dedup_key.as_ref() {
         if let Some(existing_request_id) =
-            store::find_request_by_dedup_key(&wallet_agent_principal, dedup_key_value, timestamp_ns)
+            store::find_request_by_dedup_key(&wallet_id, dedup_key_value, timestamp_ns)
         {
             if let Some(existing_request) = store::get_request(&existing_request_id) {
                 store::append_audit_event(AuditEvent {
@@ -500,8 +501,8 @@ fn create_request_with_policy(
         }
     }
 
-    store::enforce_agent_rate_limit(
-        wallet_agent_principal,
+    store::enforce_wallet_rate_limit(
+        &wallet_id,
         timestamp_ns,
         runtime_config.max_requests_per_minute_per_agent,
         runtime_config.max_active_requests_per_agent,
@@ -548,7 +549,7 @@ fn create_request_with_policy(
     let request_id = store::next_request_id();
     let request = AgentWalletRequest {
         id: request_id.clone(),
-        wallet_id,
+        wallet_id: wallet_id.clone(),
         submitted_by: caller,
         agent_principal: wallet_agent_principal,
         intent,
@@ -569,12 +570,7 @@ fn create_request_with_policy(
 
     store::insert_request(request);
     if let Some(dedup_key_value) = dedup_key {
-        store::insert_dedup_key(
-            &wallet_agent_principal,
-            &dedup_key_value,
-            &request_id,
-            timestamp_ns,
-        );
+        store::insert_dedup_key(&wallet_id, &dedup_key_value, &request_id, timestamp_ns);
     }
     store::append_audit_event(AuditEvent {
         request_id: request_id.clone(),
@@ -827,8 +823,8 @@ pub(crate) async fn build_x402_payment_header_internal(
         ));
     }
 
-    if let Err(error) = store::enforce_agent_rate_limit(
-        request.agent_principal,
+    if let Err(error) = store::enforce_wallet_rate_limit(
+        &request.wallet_id,
         timestamp_ns,
         runtime_config.max_requests_per_minute_per_agent,
         runtime_config.max_active_requests_per_agent,
@@ -867,7 +863,7 @@ pub(crate) async fn build_x402_payment_header_internal(
         &input.nonce,
         runtime_config.max_x402_nonce_bytes as usize,
     )?;
-    if store::has_x402_nonce(request.agent_principal, &input.nonce, timestamp_ns) {
+    if store::has_x402_nonce(&request.wallet_id, &input.nonce, timestamp_ns) {
         return Err(ApiError::new(
             ReasonCode::X402_NONCE_REPLAY,
             "x402 nonce has already been used",
@@ -929,7 +925,6 @@ pub(crate) async fn build_x402_payment_header_internal(
     let (status, payment_header) = persist_x402_header_if_still_approved(
         &input.request_id,
         caller,
-        request.agent_principal,
         timestamp_ns,
         &input.nonce,
         payment_header,
@@ -1008,7 +1003,7 @@ pub(crate) fn submit_x402_payment_result_internal(
     }
 
     if store::has_x402_result_submission(
-        request.agent_principal,
+        &request.wallet_id,
         &input.request_id,
         &input.submission_id,
         timestamp_ns,
@@ -1042,7 +1037,7 @@ pub(crate) fn submit_x402_payment_result_internal(
     }
 
     store::record_x402_result_submission(
-        request.agent_principal,
+        &request.wallet_id,
         &input.request_id,
         &input.submission_id,
         timestamp_ns,
@@ -1264,8 +1259,8 @@ pub(crate) async fn get_signed_payload_internal(
         ));
     }
 
-    if let Err(error) = store::enforce_agent_rate_limit(
-        request.agent_principal,
+    if let Err(error) = store::enforce_wallet_rate_limit(
+        &request.wallet_id,
         timestamp_ns,
         runtime_config.max_requests_per_minute_per_agent,
         runtime_config.max_active_requests_per_agent,
@@ -1367,7 +1362,6 @@ fn persist_signed_payload_if_still_approved(
 fn persist_x402_header_if_still_approved(
     request_id: &str,
     actor: Principal,
-    replay_principal: Principal,
     timestamp_ns: u64,
     nonce: &str,
     payment_header: String,
@@ -1413,12 +1407,14 @@ fn persist_x402_header_if_still_approved(
         ));
     }
 
-    store::record_x402_nonce(replay_principal, nonce, request_id, timestamp_ns).map_err(|_| {
-        ApiError::new(
-            ReasonCode::X402_NONCE_REPLAY,
-            "x402 nonce has already been used",
-        )
-    })?;
+    store::record_x402_nonce(&latest_request.wallet_id, nonce, request_id, timestamp_ns).map_err(
+        |_| {
+            ApiError::new(
+                ReasonCode::X402_NONCE_REPLAY,
+                "x402 nonce has already been used",
+            )
+        },
+    )?;
 
     latest_x402_context.retry_artifacts.payment_header = Some(payment_header.clone());
     latest_request.x402_payment = Some(latest_x402_context);
@@ -2491,6 +2487,12 @@ pub(crate) fn get_my_user_internal(caller: Principal) -> ApiResult<GetMyUserResp
     Ok(GetMyUserResponse { user })
 }
 
+pub(crate) fn get_signup_policy_internal() -> SignupPolicyResponse {
+    SignupPolicyResponse {
+        require_signup_invite_code: store::runtime_config().require_signup_invite_code,
+    }
+}
+
 pub(crate) async fn create_wallet_internal(
     caller: Principal,
     timestamp_ns: u64,
@@ -2601,6 +2603,43 @@ pub(crate) fn get_wallet_internal(
     }
 
     Ok(GetWalletResponse { wallet })
+}
+
+pub(crate) fn list_wallet_requests_internal(
+    caller: Principal,
+    wallet_id: String,
+    pagination: Option<PaginationInput>,
+) -> ApiResult<ListWalletRequestsResponse> {
+    ensure_non_anonymous_principal(caller, "caller")?;
+    validate_client_provided_id("wallet_id", &wallet_id)?;
+
+    let Some(wallet) = store::get_wallet(&wallet_id) else {
+        return Err(ApiError::new(
+            ReasonCode::WALLET_NOT_FOUND,
+            format!("wallet {wallet_id} not found"),
+        ));
+    };
+
+    if wallet.owner_principal != caller && !is_caller_controller(caller) {
+        return Err(ApiError::new(
+            ReasonCode::UNAUTHORIZED_WALLET_OWNER,
+            "caller is not wallet owner",
+        ));
+    }
+
+    let all_requests = store::list_requests_by_wallet(&wallet_id);
+    let (offset, limit) = resolve_pagination(pagination.as_ref(), DEFAULT_PAGE_LIMIT);
+    let items = all_requests
+        .iter()
+        .skip(offset)
+        .take(limit)
+        .cloned()
+        .collect::<Vec<_>>();
+
+    Ok(ListWalletRequestsResponse {
+        items,
+        total: all_requests.len() as u64,
+    })
 }
 
 pub(crate) fn create_user_signup_invite_code_internal(
@@ -3057,47 +3096,6 @@ pub(crate) fn get_agent_internal(agent_id: String) -> ApiResult<GetAgentResponse
     Ok(GetAgentResponse { agent })
 }
 
-pub(crate) fn get_agent_by_principal_internal(principal: Principal) -> ApiResult<GetAgentResponse> {
-    let Some(agent) = store::get_agent_by_principal(&principal) else {
-        return Err(ApiError::new(
-            ReasonCode::AGENT_NOT_FOUND,
-            format!("agent not found for principal {principal}"),
-        ));
-    };
-
-    Ok(GetAgentResponse { agent })
-}
-
-pub(crate) fn list_agents_internal(
-    status: Option<AgentStatus>,
-    pagination: Option<PaginationInput>,
-) -> ListAgentsResponse {
-    let all_matching = store::list_agent_ids()
-        .into_iter()
-        .filter_map(|agent_id| store::get_agent(&agent_id))
-        .filter(|agent| {
-            status
-                .as_ref()
-                .map(|expected| agent.status == *expected)
-                .unwrap_or(true)
-        })
-        .collect::<Vec<_>>();
-
-    let (offset, limit) = resolve_pagination(pagination.as_ref(), DEFAULT_PAGE_LIMIT);
-
-    let items = all_matching
-        .iter()
-        .skip(offset)
-        .take(limit)
-        .cloned()
-        .collect::<Vec<_>>();
-
-    ListAgentsResponse {
-        items,
-        total: all_matching.len() as u64,
-    }
-}
-
 pub(crate) fn get_invite_internal(
     timestamp_ns: u64,
     invite_id: String,
@@ -3328,7 +3326,10 @@ fn reserve_spend_windows_for_request(
 
         let bucket_start_ns =
             spend_window_bucket_start_ns(request.created_at_ns, aggregation.window_seconds);
-        let key = format!("{policy_id}::{}::global::{bucket_start_ns}", aggregation.id);
+        let key = format!(
+            "{policy_id}::{}::wallet::{}::{bucket_start_ns}",
+            aggregation.id, request.wallet_id
+        );
         let mut aggregate =
             store::get_spend_window_aggregate(&key).unwrap_or(SpendWindowAggregate {
                 key: key.clone(),
@@ -3384,7 +3385,10 @@ fn adjust_spend_windows_for_terminal(
 
         let bucket_start_ns =
             spend_window_bucket_start_ns(request.created_at_ns, aggregation.window_seconds);
-        let key = format!("{policy_id}::{}::global::{bucket_start_ns}", aggregation.id);
+        let key = format!(
+            "{policy_id}::{}::wallet::{}::{bucket_start_ns}",
+            aggregation.id, request.wallet_id
+        );
         let Some(mut aggregate) = store::get_spend_window_aggregate(&key) else {
             continue;
         };
@@ -3440,10 +3444,11 @@ mod tests {
         create_agent_invite_internal, create_policy_internal,
         create_user_signup_invite_code_internal, create_wallet_internal,
         ensure_request_actor_with_audit, ethereum_address_from_sec1_pubkey,
-        ethereum_address_from_uncompressed_pubkey, map_policy_load_error,
-        persist_signed_payload_if_still_approved, persist_x402_header_if_still_approved,
-        register_user_internal, submit_agent_wallet_request_internal, wallet_derivation_path,
-        AgentStatus, ClaimAgentInviteInput, ControllerCancelRequestInput, CreateAgentInput,
+        ethereum_address_from_uncompressed_pubkey, get_signup_policy_internal,
+        map_policy_load_error, persist_signed_payload_if_still_approved,
+        persist_x402_header_if_still_approved, register_user_internal,
+        submit_agent_wallet_request_internal, wallet_derivation_path, AgentStatus,
+        ClaimAgentInviteInput, ControllerCancelRequestInput, CreateAgentInput,
         CreateAgentInviteInput, CreatePolicyInput, CreateUserSignupInviteCodeInput,
         CreateWalletInput, InitArgs, RegisterUserInput, SignupInviteStatus,
         SubmitAgentWalletRequestInput,
@@ -3846,7 +3851,6 @@ mod tests {
         let result = persist_x402_header_if_still_approved(
             request_id,
             agent,
-            agent,
             3,
             "nonce-1",
             "PAYMENT-SIGNATURE: x402v2:abc".to_string(),
@@ -3907,6 +3911,28 @@ mod tests {
 
         assert_eq!(response.user.principal, caller);
         assert_eq!(response.user.display_name.as_deref(), Some("alice"));
+    }
+
+    #[test]
+    fn signup_policy_reflects_runtime_config_toggle() {
+        store::reset_for_tests(vec![]);
+        store::set_runtime_config(
+            RuntimeConfig::from_input(Some(RuntimeConfigInput {
+                require_signup_invite_code: Some(true),
+                ..RuntimeConfigInput::default()
+            }))
+            .expect("runtime config should be valid"),
+        );
+        assert!(get_signup_policy_internal().require_signup_invite_code);
+
+        store::set_runtime_config(
+            RuntimeConfig::from_input(Some(RuntimeConfigInput {
+                require_signup_invite_code: Some(false),
+                ..RuntimeConfigInput::default()
+            }))
+            .expect("runtime config should be valid"),
+        );
+        assert!(!get_signup_policy_internal().require_signup_invite_code);
     }
 
     #[test]

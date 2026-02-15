@@ -18,11 +18,23 @@ pub fn format_policy_id(sequence: u64) -> String {
     format!("pol-{sequence:020}")
 }
 
+pub fn format_user_id(sequence: u64) -> String {
+    format!("usr-{sequence:020}")
+}
+
+pub fn format_wallet_id(sequence: u64) -> String {
+    format!("wlt-{sequence:020}")
+}
+
+pub fn format_signup_invite_id(sequence: u64) -> String {
+    format!("suinv-{sequence:020}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         format_agent_id, format_invite_id, format_policy_change_id, format_policy_id,
-        format_request_id,
+        format_request_id, format_signup_invite_id, format_user_id, format_wallet_id,
     };
 
     #[test]
@@ -53,5 +65,23 @@ mod tests {
     fn policy_ids_are_deterministic_and_ordered() {
         assert_eq!(format_policy_id(1), "pol-00000000000000000001");
         assert_eq!(format_policy_id(2), "pol-00000000000000000002");
+    }
+
+    #[test]
+    fn user_ids_are_deterministic_and_ordered() {
+        assert_eq!(format_user_id(1), "usr-00000000000000000001");
+        assert_eq!(format_user_id(2), "usr-00000000000000000002");
+    }
+
+    #[test]
+    fn wallet_ids_are_deterministic_and_ordered() {
+        assert_eq!(format_wallet_id(1), "wlt-00000000000000000001");
+        assert_eq!(format_wallet_id(2), "wlt-00000000000000000002");
+    }
+
+    #[test]
+    fn signup_invite_ids_are_deterministic_and_ordered() {
+        assert_eq!(format_signup_invite_id(1), "suinv-00000000000000000001");
+        assert_eq!(format_signup_invite_id(2), "suinv-00000000000000000002");
     }
 }

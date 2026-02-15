@@ -1,21 +1,30 @@
+use std::time::Duration;
+
 mod support;
 
 use backend::api::dto::{
     ApiResult, BuildX402PaymentHeaderInput, BuildX402PaymentHeaderResponse, GetRequestResponse,
-    ListPendingApprovalsResponse, PaginationInput, SubmitAgentWalletRequestInput,
-    SubmitTxFinalityCallbackInput, SubmitTxHashCallbackInput, SubmitX402PaymentRequestInput,
-    SubmitX402PaymentResultInput, X402CapabilityInput, X402PaymentFailureSource, X402PaymentResult,
+    ListPendingApprovalsResponse, ListWalletsResponse, PaginationInput,
+    SubmitAgentWalletRequestInput, SubmitTxFinalityCallbackInput, SubmitTxHashCallbackInput,
+    SubmitX402PaymentRequestInput, SubmitX402PaymentResultInput, X402CapabilityInput,
+    X402PaymentFailureSource, X402PaymentResult,
 };
+use backend::config::{FacilitatorCapabilityEntryInput, RuntimeConfigInput};
 use backend::domain::approval::ApprovalDecision;
 use backend::domain::audit::AuditEventType;
 use backend::domain::execution::{GetSignedPayloadResponse, TxFinalityStatus};
-use backend::domain::policy::PolicyDecision;
+use backend::domain::policy::{
+    ConditionOperator, ConditionValue, FieldSource, PolicyAction, PolicyCondition, PolicyDecision,
+    PolicyRule, PolicySpec,
+};
 use backend::domain::request::RequestStatus;
+use backend::domain::x402::X402Capability;
 use candid::{encode_args, encode_one, Principal};
 use pocket_ic::PocketIc;
 use support::{
     allow_transfer_spec, bind_agent_policy, create_policy, deny_transfer_to_spec, principal,
-    query_call, register_agent, setup_canister, transfer_intent, update_call,
+    query_call, register_agent, register_user_and_create_wallet, setup_canister_with_config,
+    transfer_intent, update_call,
 };
 
 fn valid_payment_required(network: &str, pay_to: &str, amount: &str, scheme: &str) -> String {
@@ -36,12 +45,21 @@ struct E2eEnv {
 
 impl E2eEnv {
     fn new() -> Self {
+        Self::new_with_config(None)
+    }
+
+    fn new_with_config(config: Option<RuntimeConfigInput>) -> Self {
         let controller = principal(42);
         let approver = principal(9);
         let owner = principal(7);
         let agent = principal(1);
         let attacker = principal(88);
-        let (pic, canister_id) = setup_canister(vec![approver], controller);
+        let mut runtime_config = config.unwrap_or_default();
+        if runtime_config.require_signup_invite_code.is_none() {
+            runtime_config.require_signup_invite_code = Some(false);
+        }
+        let (pic, canister_id) =
+            setup_canister_with_config(vec![approver], controller, Some(runtime_config));
 
         Self {
             pic,
@@ -62,6 +80,13 @@ impl E2eEnv {
             self.controller,
             &agent_record.agent_id,
             policy_ids,
+        );
+        let _wallet = register_user_and_create_wallet(
+            &self.pic,
+            self.canister_id,
+            self.agent,
+            self.agent,
+            "agent-wallet",
         );
     }
 
@@ -166,9 +191,31 @@ impl E2eEnv {
             self.canister_id,
             self.controller,
             "get_request",
-            encode_one(request_id.to_string()).expect("request id should encode"),
+            encode_args((request_id.to_string(), Option::<PaginationInput>::None))
+                .expect("get_request args should encode"),
         );
         response.expect("request should exist")
+    }
+
+    fn get_request_paginated(
+        &self,
+        request_id: &str,
+        pagination: Option<PaginationInput>,
+    ) -> GetRequestResponse {
+        let response: ApiResult<GetRequestResponse> = query_call(
+            &self.pic,
+            self.canister_id,
+            self.controller,
+            "get_request",
+            encode_args((request_id.to_string(), pagination))
+                .expect("get_request args should encode"),
+        );
+        response.expect("request should exist")
+    }
+
+    fn advance_time_seconds(&self, seconds: u64) {
+        self.pic.advance_time(Duration::from_secs(seconds));
+        self.pic.tick();
     }
 
     fn agent_driver(&self) -> AgentDriver<'_> {
@@ -181,6 +228,21 @@ struct AgentDriver<'a> {
 }
 
 impl AgentDriver<'_> {
+    fn wallet_id(&self) -> String {
+        let wallets: ListWalletsResponse = query_call(
+            &self.env.pic,
+            self.env.canister_id,
+            self.env.agent,
+            "list_my_wallets",
+            encode_one(Option::<PaginationInput>::None).expect("pagination should encode"),
+        );
+        wallets
+            .items
+            .first()
+            .map(|wallet| wallet.wallet_id.clone())
+            .expect("agent wallet should exist")
+    }
+
     fn submit_transfer(
         &self,
         amount: u128,
@@ -193,6 +255,7 @@ impl AgentDriver<'_> {
             self.env.agent,
             "submit_agent_wallet_request",
             encode_one(SubmitAgentWalletRequestInput {
+                wallet_id: self.wallet_id(),
                 intent: transfer_intent(amount, to),
                 explanation: "e2e request".to_string(),
                 dedup_key: Some(dedup_key.to_string()),
@@ -224,6 +287,7 @@ impl AgentDriver<'_> {
             self.env.agent,
             "submit_x402_payment_request",
             encode_one(SubmitX402PaymentRequestInput {
+                wallet_id: self.wallet_id(),
                 resource_origin: resource_origin.to_string(),
                 payment_required_header,
                 facilitator_url: facilitator_url.to_string(),
@@ -639,6 +703,95 @@ fn e2e_v3_x402_policy_deny_pay_to() {
 }
 
 #[test]
+fn e2e_v3_x402_policy_reads_x402_context_fields() {
+    let env = E2eEnv::new();
+    let x402_policy_id = create_policy(
+        &env.pic,
+        env.canister_id,
+        env.controller,
+        env.owner,
+        PolicySpec {
+            rules: vec![PolicyRule {
+                id: "allow_x402_route".to_string(),
+                method: "eth_sendTransaction".to_string(),
+                action: PolicyAction::Allow,
+                require_approval: false,
+                conditions: vec![
+                    PolicyCondition {
+                        field_source: FieldSource::X402,
+                        field: "resource_origin".to_string(),
+                        operator: ConditionOperator::Eq,
+                        value: ConditionValue::Text("https://api.example.com".to_string()),
+                    },
+                    PolicyCondition {
+                        field_source: FieldSource::X402,
+                        field: "network".to_string(),
+                        operator: ConditionOperator::Eq,
+                        value: ConditionValue::Text("eip155:8453".to_string()),
+                    },
+                    PolicyCondition {
+                        field_source: FieldSource::X402,
+                        field: "asset".to_string(),
+                        operator: ConditionOperator::Eq,
+                        value: ConditionValue::Text(
+                            "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48".to_string(),
+                        ),
+                    },
+                    PolicyCondition {
+                        field_source: FieldSource::X402,
+                        field: "pay_to".to_string(),
+                        operator: ConditionOperator::Eq,
+                        value: ConditionValue::Text(
+                            "0x1111111111111111111111111111111111111111".to_string(),
+                        ),
+                    },
+                    PolicyCondition {
+                        field_source: FieldSource::X402,
+                        field: "amount".to_string(),
+                        operator: ConditionOperator::Lte,
+                        value: ConditionValue::Nat(100),
+                    },
+                ],
+            }],
+            condition_sets: vec![],
+            aggregations: vec![],
+        },
+    );
+    env.register_agent_with_policies(vec![x402_policy_id.clone()]);
+
+    let agent = env.agent_driver();
+    let x402 = agent
+        .submit_x402_request(
+            "https://api.example.com",
+            valid_payment_required(
+                "eip155:8453",
+                "0x1111111111111111111111111111111111111111",
+                "100",
+                "exact",
+            ),
+            "https://facilitator.example",
+            "e2e-x402-policy-fields",
+        )
+        .expect("x402 request should match x402 policy");
+    assert_eq!(x402.status, RequestStatus::Approved);
+    assert_eq!(x402.policy_decision, PolicyDecision::AutoApprove);
+
+    let non_x402 = agent
+        .submit_transfer(
+            100,
+            "0x1111111111111111111111111111111111111111",
+            "e2e-x402-policy-fail-closed",
+        )
+        .expect("non-x402 request should be recorded");
+    assert_eq!(non_x402.status, RequestStatus::Rejected);
+    assert_eq!(non_x402.policy_explain.reason_code, "policy_default_deny");
+    assert_eq!(
+        non_x402.policy_explain.failed_conditions,
+        vec!["allow_x402_route::x402.resource_origin::eq".to_string()]
+    );
+}
+
+#[test]
 fn e2e_v3_x402_unsupported_network_or_scheme() {
     let env = E2eEnv::new();
     env.seed_auto_approve_policy_binding();
@@ -673,6 +826,46 @@ fn e2e_v3_x402_unsupported_network_or_scheme() {
         )
         .expect_err("unsupported scheme should fail");
     assert_eq!(unsupported_scheme.reason_code, "x402_unsupported_scheme");
+}
+
+#[test]
+fn e2e_v3_x402_network_allowlist_is_environment_configurable() {
+    let env = E2eEnv::new_with_config(Some(RuntimeConfigInput {
+        allowed_x402_networks: Some(vec!["eip155:1".to_string()]),
+        ..RuntimeConfigInput::default()
+    }));
+    env.seed_auto_approve_policy_binding();
+    let agent = env.agent_driver();
+
+    let blocked = agent
+        .submit_x402_request(
+            "https://api.example.com",
+            valid_payment_required(
+                "eip155:8453",
+                "0x1111111111111111111111111111111111111111",
+                "100",
+                "exact",
+            ),
+            "https://facilitator.example",
+            "e2e-x402-config-blocked",
+        )
+        .expect_err("network outside configured allowlist should fail");
+    assert_eq!(blocked.reason_code, "x402_unsupported_network");
+
+    let allowed = agent
+        .submit_x402_request(
+            "https://api.example.com",
+            valid_payment_required(
+                "eip155:1",
+                "0x1111111111111111111111111111111111111111",
+                "100",
+                "exact",
+            ),
+            "https://facilitator.example",
+            "e2e-x402-config-allowed",
+        )
+        .expect("configured network should pass");
+    assert_eq!(allowed.status, RequestStatus::Approved);
 }
 
 #[test]
@@ -728,4 +921,278 @@ fn e2e_v3_x402_replayed_submission_rejected() {
         )
         .expect_err("replayed x402 submission id should fail");
     assert_eq!(replay.reason_code, "x402_result_replay");
+}
+
+#[test]
+fn e2e_get_request_audit_events_are_paginated_with_total_count() {
+    let env = E2eEnv::new();
+    env.seed_auto_approve_policy_binding();
+    let agent = env.agent_driver();
+
+    let submitted = agent
+        .submit_transfer(
+            42,
+            "0x1111111111111111111111111111111111111111",
+            "e2e-audit-pagination",
+        )
+        .expect("request should be created");
+
+    for index in 0..60 {
+        let replay = env
+            .submit_tx_hash(
+                env.attacker,
+                &submitted.request_id,
+                &format!("0x{index:064x}"),
+            )
+            .expect_err("attacker callback should fail");
+        assert_eq!(replay.reason_code, "unauthorized_callback_caller");
+    }
+
+    let default_view = env.get_request(&submitted.request_id);
+    assert_eq!(default_view.audit_events.len(), 50);
+    assert!(default_view.audit_events_total > 50);
+
+    let all_view = env.get_request_paginated(
+        &submitted.request_id,
+        Some(PaginationInput {
+            offset: Some(0),
+            limit: Some(500),
+        }),
+    );
+    assert_eq!(
+        all_view.audit_events_total as usize,
+        all_view.audit_events.len()
+    );
+
+    let page = env.get_request_paginated(
+        &submitted.request_id,
+        Some(PaginationInput {
+            offset: Some(10),
+            limit: Some(5),
+        }),
+    );
+    assert_eq!(page.audit_events_total, all_view.audit_events_total);
+    assert_eq!(page.audit_events, all_view.audit_events[10..15].to_vec());
+
+    let overflow = env.get_request_paginated(
+        &submitted.request_id,
+        Some(PaginationInput {
+            offset: Some(10_000),
+            limit: Some(5),
+        }),
+    );
+    assert!(overflow.audit_events.is_empty());
+    assert_eq!(overflow.audit_events_total, all_view.audit_events_total);
+}
+
+#[test]
+fn e2e_non_x402_size_limits_use_utf8_byte_boundaries() {
+    let env = E2eEnv::new_with_config(Some(RuntimeConfigInput {
+        max_explanation_bytes: Some(4),
+        max_dedup_key_bytes: Some(16),
+        max_client_provided_id_bytes: Some(24),
+        ..RuntimeConfigInput::default()
+    }));
+    env.seed_auto_approve_policy_binding();
+    let wallet_id = env.agent_driver().wallet_id();
+
+    let ok: ApiResult<backend::api::dto::SubmitAgentWalletRequestResponse> = update_call(
+        &env.pic,
+        env.canister_id,
+        env.agent,
+        "submit_agent_wallet_request",
+        encode_one(SubmitAgentWalletRequestInput {
+            wallet_id: wallet_id.clone(),
+            intent: transfer_intent(1, "0x1111111111111111111111111111111111111111"),
+            explanation: "éé".to_string(),
+            dedup_key: Some("dedup-ok".to_string()),
+        })
+        .expect("submit input should encode"),
+    );
+    assert_eq!(
+        ok.expect("exact utf8-byte boundary should pass").status,
+        RequestStatus::Approved
+    );
+
+    let over_limit: ApiResult<backend::api::dto::SubmitAgentWalletRequestResponse> = update_call(
+        &env.pic,
+        env.canister_id,
+        env.agent,
+        "submit_agent_wallet_request",
+        encode_one(SubmitAgentWalletRequestInput {
+            wallet_id,
+            intent: transfer_intent(1, "0x1111111111111111111111111111111111111111"),
+            explanation: "ééé".to_string(),
+            dedup_key: Some("dedup-over".to_string()),
+        })
+        .expect("submit input should encode"),
+    );
+    let err = over_limit.expect_err("utf8 byte overflow should fail");
+    assert_eq!(err.reason_code, "input_field_too_large::explanation");
+
+    let long_request_id = "r".repeat(32);
+    let get_request: ApiResult<GetRequestResponse> = query_call(
+        &env.pic,
+        env.canister_id,
+        env.controller,
+        "get_request",
+        encode_args((long_request_id, Option::<PaginationInput>::None))
+            .expect("get_request args should encode"),
+    );
+    let too_long_err = get_request.expect_err("oversized request_id should fail");
+    assert_eq!(
+        too_long_err.reason_code,
+        "input_field_too_large::request_id"
+    );
+}
+
+#[test]
+fn e2e_agent_rate_limit_rejects_burst_then_resets_after_window() {
+    let env = E2eEnv::new_with_config(Some(RuntimeConfigInput {
+        max_requests_per_minute_per_agent: Some(1),
+        max_active_requests_per_agent: Some(10),
+        ..RuntimeConfigInput::default()
+    }));
+    env.seed_auto_approve_policy_binding();
+    let agent = env.agent_driver();
+
+    let first = agent
+        .submit_transfer(
+            5,
+            "0x1111111111111111111111111111111111111111",
+            "e2e-rate-first",
+        )
+        .expect("first request should pass");
+    assert_eq!(first.status, RequestStatus::Approved);
+
+    let second = agent
+        .submit_transfer(
+            6,
+            "0x1111111111111111111111111111111111111111",
+            "e2e-rate-second",
+        )
+        .expect_err("burst request should be throttled");
+    assert_eq!(
+        second.reason_code,
+        "agent_usage_limit_exceeded::rate_per_minute"
+    );
+
+    env.advance_time_seconds(61);
+
+    let third = agent
+        .submit_transfer(
+            7,
+            "0x1111111111111111111111111111111111111111",
+            "e2e-rate-third",
+        )
+        .expect("window reset should allow request");
+    assert_eq!(third.status, RequestStatus::Approved);
+}
+
+#[test]
+fn e2e_agent_active_request_limit_rejects_new_requests() {
+    let env = E2eEnv::new_with_config(Some(RuntimeConfigInput {
+        max_requests_per_minute_per_agent: Some(50),
+        max_active_requests_per_agent: Some(1),
+        ..RuntimeConfigInput::default()
+    }));
+    env.seed_auto_approve_policy_binding();
+    let agent = env.agent_driver();
+
+    let first = agent
+        .submit_transfer(
+            5,
+            "0x1111111111111111111111111111111111111111",
+            "e2e-active-first",
+        )
+        .expect("first request should pass");
+    assert_eq!(first.status, RequestStatus::Approved);
+
+    let second = agent
+        .submit_transfer(
+            6,
+            "0x1111111111111111111111111111111111111111",
+            "e2e-active-second",
+        )
+        .expect_err("active request ceiling should reject");
+    assert_eq!(
+        second.reason_code,
+        "agent_usage_limit_exceeded::active_requests"
+    );
+}
+
+#[test]
+fn e2e_rate_limited_sign_attempt_is_audited() {
+    let env = E2eEnv::new_with_config(Some(RuntimeConfigInput {
+        max_requests_per_minute_per_agent: Some(1),
+        max_active_requests_per_agent: Some(10),
+        ..RuntimeConfigInput::default()
+    }));
+    env.seed_auto_approve_policy_binding();
+    let agent = env.agent_driver();
+
+    let submitted = agent
+        .submit_transfer(
+            10,
+            "0x1111111111111111111111111111111111111111",
+            "e2e-rate-sign",
+        )
+        .expect("request should pass");
+
+    let throttled = agent
+        .get_signed_payload(&submitted.request_id)
+        .expect_err("signing should be throttled by rate limit");
+    assert_eq!(
+        throttled.reason_code,
+        "agent_usage_limit_exceeded::rate_per_minute"
+    );
+
+    let request_view = env.get_request(&submitted.request_id);
+    assert!(request_view
+        .audit_events
+        .iter()
+        .any(|event| event.reason_code == "agent_usage_limit_exceeded::rate_per_minute"));
+}
+
+#[test]
+fn e2e_v3_spoofed_supported_capabilities_cannot_bypass_trusted_registry() {
+    let env = E2eEnv::new_with_config(Some(RuntimeConfigInput {
+        facilitator_capabilities: Some(vec![FacilitatorCapabilityEntryInput {
+            url: "https://facilitator.example".to_string(),
+            capabilities: vec![X402Capability {
+                scheme: "exact".to_string(),
+                network: "eip155:1".to_string(),
+            }],
+        }]),
+        ..RuntimeConfigInput::default()
+    }));
+    env.seed_auto_approve_policy_binding();
+    let agent = env.agent_driver();
+
+    let submitted = agent
+        .submit_x402_request(
+            "https://api.example.com",
+            valid_payment_required(
+                "eip155:8453",
+                "0x1111111111111111111111111111111111111111",
+                "100",
+                "exact",
+            ),
+            "https://facilitator.example",
+            "e2e-x402-trusted-caps",
+        )
+        .expect("x402 request should succeed");
+
+    let spoofed = agent
+        .build_x402_payment_header(
+            &submitted.request_id,
+            "https://facilitator.example",
+            vec![X402CapabilityInput {
+                scheme: "exact".to_string(),
+                network: "eip155:8453".to_string(),
+            }],
+            "x402-trusted-caps",
+        )
+        .expect_err("caller-provided capabilities must not bypass trusted registry");
+    assert_eq!(spoofed.reason_code, "x402_facilitator_capability_mismatch");
 }

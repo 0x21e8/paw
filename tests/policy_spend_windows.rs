@@ -11,8 +11,8 @@ use backend::domain::policy::{
 use backend::domain::request::RequestStatus;
 use candid::encode_one;
 use support::{
-    bind_agent_policy, create_policy, principal, register_agent, setup_canister, transfer_intent,
-    update_call,
+    bind_agent_policy, create_policy, principal, register_agent, register_user_and_create_wallet,
+    setup_canister, transfer_intent, update_call,
 };
 
 fn policy_with_window(limit: u128) -> PolicySpec {
@@ -57,6 +57,13 @@ fn window_limit_blocks_then_releases_after_terminal_failure() {
         policy_with_window(100),
     );
     let agent = register_agent(&pic, canister_id, controller, agent_principal);
+    let wallet = register_user_and_create_wallet(
+        &pic,
+        canister_id,
+        agent_principal,
+        agent_principal,
+        "agent-wallet",
+    );
     let _binding = bind_agent_policy(
         &pic,
         canister_id,
@@ -71,6 +78,7 @@ fn window_limit_blocks_then_releases_after_terminal_failure() {
         agent_principal,
         "submit_agent_wallet_request",
         encode_one(SubmitAgentWalletRequestInput {
+            wallet_id: wallet.wallet_id.clone(),
             intent: transfer_intent(70, "0x1111111111111111111111111111111111111111"),
             explanation: "first".to_string(),
             dedup_key: Some("window-first".to_string()),
@@ -86,6 +94,7 @@ fn window_limit_blocks_then_releases_after_terminal_failure() {
         agent_principal,
         "submit_agent_wallet_request",
         encode_one(SubmitAgentWalletRequestInput {
+            wallet_id: wallet.wallet_id.clone(),
             intent: transfer_intent(40, "0x1111111111111111111111111111111111111111"),
             explanation: "second".to_string(),
             dedup_key: Some("window-second".to_string()),
@@ -113,6 +122,7 @@ fn window_limit_blocks_then_releases_after_terminal_failure() {
         agent_principal,
         "submit_agent_wallet_request",
         encode_one(SubmitAgentWalletRequestInput {
+            wallet_id: wallet.wallet_id,
             intent: transfer_intent(40, "0x1111111111111111111111111111111111111111"),
             explanation: "retry".to_string(),
             dedup_key: Some("window-retry".to_string()),
@@ -142,6 +152,13 @@ fn settled_amounts_remain_counted_within_window() {
         policy_with_window(100),
     );
     let agent = register_agent(&pic, canister_id, controller, agent_principal);
+    let wallet = register_user_and_create_wallet(
+        &pic,
+        canister_id,
+        agent_principal,
+        agent_principal,
+        "agent-wallet",
+    );
     let _binding = bind_agent_policy(
         &pic,
         canister_id,
@@ -156,6 +173,7 @@ fn settled_amounts_remain_counted_within_window() {
         agent_principal,
         "submit_agent_wallet_request",
         encode_one(SubmitAgentWalletRequestInput {
+            wallet_id: wallet.wallet_id.clone(),
             intent: transfer_intent(70, "0x1111111111111111111111111111111111111111"),
             explanation: "first".to_string(),
             dedup_key: Some("window-settle-first".to_string()),
@@ -205,6 +223,7 @@ fn settled_amounts_remain_counted_within_window() {
         agent_principal,
         "submit_agent_wallet_request",
         encode_one(SubmitAgentWalletRequestInput {
+            wallet_id: wallet.wallet_id,
             intent: transfer_intent(40, "0x1111111111111111111111111111111111111111"),
             explanation: "second".to_string(),
             dedup_key: Some("window-settle-second".to_string()),

@@ -139,6 +139,8 @@ pub struct X402PaymentContext {
 #[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct AgentWalletRequest {
     pub id: String,
+    pub wallet_id: String,
+    pub submitted_by: Principal,
     pub agent_principal: Principal,
     pub intent: RequestIntent,
     pub explanation: String,
@@ -241,6 +243,8 @@ mod tests {
     fn sample_request(status: RequestStatus) -> AgentWalletRequest {
         AgentWalletRequest {
             id: "req-00000000000000000001".to_string(),
+            wallet_id: "wlt-00000000000000000001".to_string(),
+            submitted_by: Principal::anonymous(),
             agent_principal: Principal::anonymous(),
             intent: RequestIntent {
                 method: "eth_sendTransaction".to_string(),

@@ -1,7 +1,6 @@
 use candid::CandidType;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
-use sha2::{Digest, Sha256};
+use serde_json::{json, Value};
 
 use crate::domain::audit::ReasonCode;
 
@@ -179,19 +178,57 @@ pub fn validate_facilitator_support(
     Ok(())
 }
 
-pub fn build_payment_header(request_id: &str, route: &X402AcceptedRoute, nonce: &str) -> String {
-    let canonical_payload = format!(
-        "request_id={}|scheme={}|network={}|asset={}|pay_to={}|amount={}|nonce={}",
-        request_id,
-        route.scheme.to_ascii_lowercase(),
-        route.network.to_ascii_lowercase(),
-        route.asset.to_ascii_lowercase(),
-        route.pay_to.to_ascii_lowercase(),
-        route.amount,
-        nonce
-    );
-    let signature = Sha256::digest(canonical_payload.as_bytes());
-    let signature_hex = hex_bytes(signature.as_slice());
+pub fn build_payment_canonical_payload(
+    request_id: &str,
+    route: &X402AcceptedRoute,
+    nonce: &str,
+) -> String {
+    json!({
+        "types": {
+            "EIP712Domain": [
+                {"name": "name", "type": "string"},
+                {"name": "version", "type": "string"},
+                {"name": "chainId", "type": "string"}
+            ],
+            "X402PaymentAuthorization": [
+                {"name": "requestId", "type": "string"},
+                {"name": "scheme", "type": "string"},
+                {"name": "network", "type": "string"},
+                {"name": "asset", "type": "string"},
+                {"name": "payTo", "type": "string"},
+                {"name": "amount", "type": "string"},
+                {"name": "maxTimeoutSeconds", "type": "string"},
+                {"name": "nonce", "type": "string"}
+            ]
+        },
+        "primaryType": "X402PaymentAuthorization",
+        "domain": {
+            "name": "AgentWalletX402",
+            "version": "2",
+            "chainId": route.network.to_ascii_lowercase()
+        },
+        "message": {
+            "requestId": request_id,
+            "scheme": route.scheme.to_ascii_lowercase(),
+            "network": route.network.to_ascii_lowercase(),
+            "asset": route.asset.to_ascii_lowercase(),
+            "payTo": route.pay_to.to_ascii_lowercase(),
+            "amount": route.amount.to_string(),
+            "maxTimeoutSeconds": route.max_timeout_seconds.to_string(),
+            "nonce": nonce
+        },
+        "eip3009": {
+            "function": "transferWithAuthorization",
+            "to": route.pay_to.to_ascii_lowercase(),
+            "value": route.amount.to_string(),
+            "validAfter": "0",
+            "validBeforeSeconds": route.max_timeout_seconds.to_string()
+        }
+    })
+    .to_string()
+}
+
+pub fn build_payment_header(signature_hex: &str) -> String {
     format!("PAYMENT-SIGNATURE: x402v2:{signature_hex}")
 }
 
@@ -217,20 +254,13 @@ fn normalize_facilitator_url(url: &str) -> String {
     url.trim_end_matches('/').to_string()
 }
 
-fn hex_bytes(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        out.push_str(&format!("{byte:02x}"));
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
-        parse_payment_required, select_exact_route, validate_facilitator_support,
-        X402AcceptedRoute, X402Capability,
+        build_payment_canonical_payload, parse_payment_required, select_exact_route,
+        validate_facilitator_support, X402AcceptedRoute, X402Capability,
     };
+    use serde_json::Value;
 
     fn allowed_networks() -> Vec<String> {
         vec!["eip155:8453".to_string(), "eip155:84532".to_string()]
@@ -337,5 +367,35 @@ mod tests {
         )
         .expect_err("capability mismatch must fail");
         assert_eq!(err.reason_code, "x402_facilitator_capability_mismatch");
+    }
+
+    #[test]
+    fn payment_canonical_payload_is_eip712_style_json() {
+        let route = X402AcceptedRoute {
+            scheme: "exact".to_string(),
+            network: "eip155:8453".to_string(),
+            amount: 100,
+            asset: "0xA0b86991c6218b36c1d19d4a2e9eb0ce3606eb48".to_string(),
+            pay_to: "0x1111111111111111111111111111111111111111".to_string(),
+            max_timeout_seconds: 30,
+            extra: None,
+        };
+
+        let payload = build_payment_canonical_payload("req-1", &route, "nonce-1");
+        let value: Value = serde_json::from_str(&payload).expect("payload should be valid JSON");
+
+        assert_eq!(value["primaryType"], "X402PaymentAuthorization");
+        assert_eq!(value["domain"]["name"], "AgentWalletX402");
+        assert_eq!(value["domain"]["version"], "2");
+        assert_eq!(value["message"]["requestId"], "req-1");
+        assert_eq!(value["message"]["nonce"], "nonce-1");
+        assert_eq!(value["message"]["network"], "eip155:8453");
+        assert_eq!(value["message"]["maxTimeoutSeconds"], "30");
+        assert_eq!(value["eip3009"]["function"], "transferWithAuthorization");
+        assert_eq!(
+            value["eip3009"]["to"],
+            "0x1111111111111111111111111111111111111111"
+        );
+        assert_eq!(value["eip3009"]["value"], "100");
     }
 }

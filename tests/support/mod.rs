@@ -5,10 +5,12 @@ use std::process::Command;
 use std::sync::OnceLock;
 
 use backend::api::dto::{
-    ApiResult, CreateAgentInput, CreatePolicyInput, CreatePolicyResponse, InitArgs,
+    ApiResult, CreateAgentInput, CreatePolicyInput, CreatePolicyResponse, CreateWalletInput,
+    CreateWalletResponse, InitArgs, RegisterUserInput, RegisterUserResponse,
     SetAgentPolicyBindingInput,
 };
-use backend::domain::agent::AgentRecord;
+use backend::config::RuntimeConfigInput;
+use backend::domain::agent::{AgentRecord, AgentWallet};
 use backend::domain::policy::{
     AgentPolicyBinding, ChainType, ConditionOperator, ConditionValue, FieldSource, PolicyAction,
     PolicyCondition, PolicyRule, PolicySpec,
@@ -56,6 +58,21 @@ pub fn wasm_module() -> &'static Vec<u8> {
 }
 
 pub fn setup_canister(approvers: Vec<Principal>, controller: Principal) -> (PocketIc, Principal) {
+    setup_canister_with_config(
+        approvers,
+        controller,
+        Some(RuntimeConfigInput {
+            require_signup_invite_code: Some(false),
+            ..RuntimeConfigInput::default()
+        }),
+    )
+}
+
+pub fn setup_canister_with_config(
+    approvers: Vec<Principal>,
+    controller: Principal,
+    config: Option<RuntimeConfigInput>,
+) -> (PocketIc, Principal) {
     let pic = PocketIcBuilder::new()
         .with_application_subnet()
         .with_ii_subnet()
@@ -67,7 +84,7 @@ pub fn setup_canister(approvers: Vec<Principal>, controller: Principal) -> (Pock
     pic.install_canister(
         canister_id,
         wasm_module().clone(),
-        encode_one(InitArgs { approvers }).expect("init args should encode"),
+        encode_one(InitArgs { approvers, config }).expect("init args should encode"),
         Some(controller),
     );
 
@@ -226,4 +243,58 @@ pub fn bind_agent_policy(
     );
 
     binding.expect("binding update should succeed")
+}
+
+pub fn register_user(
+    pic: &PocketIc,
+    canister_id: Principal,
+    caller: Principal,
+) -> RegisterUserResponse {
+    let response: ApiResult<RegisterUserResponse> = update_call(
+        pic,
+        canister_id,
+        caller,
+        "register_user",
+        encode_one(RegisterUserInput {
+            display_name: Some(format!("user-{}", caller.to_text())),
+            invite_code: None,
+        })
+        .expect("register user input should encode"),
+    );
+
+    response.expect("user registration should succeed")
+}
+
+pub fn create_wallet(
+    pic: &PocketIc,
+    canister_id: Principal,
+    owner: Principal,
+    agent_principal: Principal,
+    label: &str,
+) -> AgentWallet {
+    let response: ApiResult<CreateWalletResponse> = update_call(
+        pic,
+        canister_id,
+        owner,
+        "create_wallet",
+        encode_one(CreateWalletInput {
+            agent_principal,
+            label: label.to_string(),
+            metadata: None,
+        })
+        .expect("create wallet input should encode"),
+    );
+
+    response.expect("wallet creation should succeed").wallet
+}
+
+pub fn register_user_and_create_wallet(
+    pic: &PocketIc,
+    canister_id: Principal,
+    owner: Principal,
+    agent_principal: Principal,
+    label: &str,
+) -> AgentWallet {
+    let _ = register_user(pic, canister_id, owner);
+    create_wallet(pic, canister_id, owner, agent_principal, label)
 }

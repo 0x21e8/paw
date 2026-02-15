@@ -1,11 +1,15 @@
 mod support;
 
-use backend::api::dto::{ApiResult, SubmitAgentWalletRequestInput, UpdatePolicyLifecycleInput};
+use backend::api::dto::{
+    ApiResult, CreateAgentInput, CreateAgentResponse, SubmitAgentWalletRequestInput,
+    UpdatePolicyLifecycleInput,
+};
 use backend::domain::request::RequestStatus;
 use candid::encode_one;
 use support::{
     allow_transfer_spec, bind_agent_policy, create_policy, deny_transfer_to_spec, principal,
-    register_agent, setup_canister, transfer_intent, update_call,
+    query_call, register_agent, register_user_and_create_wallet, setup_canister, transfer_intent,
+    update_call,
 };
 
 #[test]
@@ -24,6 +28,13 @@ fn unbound_agent_is_rejected_fail_closed() {
     );
 
     let agent = register_agent(&pic, canister_id, controller, agent_principal);
+    let wallet = register_user_and_create_wallet(
+        &pic,
+        canister_id,
+        agent_principal,
+        agent_principal,
+        "agent-wallet",
+    );
 
     let submit: ApiResult<backend::api::dto::SubmitAgentWalletRequestResponse> = update_call(
         &pic,
@@ -31,6 +42,7 @@ fn unbound_agent_is_rejected_fail_closed() {
         agent_principal,
         "submit_agent_wallet_request",
         encode_one(SubmitAgentWalletRequestInput {
+            wallet_id: wallet.wallet_id,
             intent: transfer_intent(10, "0x1111111111111111111111111111111111111111"),
             explanation: "unbound should fail".to_string(),
             dedup_key: Some("binding-unbound".to_string()),
@@ -68,6 +80,13 @@ fn multi_policy_ordering_evaluates_in_binding_order() {
     );
 
     let agent = register_agent(&pic, canister_id, controller, agent_principal);
+    let wallet = register_user_and_create_wallet(
+        &pic,
+        canister_id,
+        agent_principal,
+        agent_principal,
+        "agent-wallet",
+    );
     let _binding = bind_agent_policy(
         &pic,
         canister_id,
@@ -82,6 +101,7 @@ fn multi_policy_ordering_evaluates_in_binding_order() {
         agent_principal,
         "submit_agent_wallet_request",
         encode_one(SubmitAgentWalletRequestInput {
+            wallet_id: wallet.wallet_id,
             intent: transfer_intent(20, "0x9999999999999999999999999999999999999999"),
             explanation: "deny should win".to_string(),
             dedup_key: Some("binding-order".to_string()),
@@ -116,6 +136,13 @@ fn inactive_policy_cannot_be_bound_or_evaluated() {
         allow_transfer_spec(100, false),
     );
     let agent = register_agent(&pic, canister_id, controller, agent_principal);
+    let wallet = register_user_and_create_wallet(
+        &pic,
+        canister_id,
+        agent_principal,
+        agent_principal,
+        "agent-wallet",
+    );
 
     let _: ApiResult<backend::domain::policy::PolicyHead> = update_call(
         &pic,
@@ -181,6 +208,7 @@ fn inactive_policy_cannot_be_bound_or_evaluated() {
         agent_principal,
         "submit_agent_wallet_request",
         encode_one(SubmitAgentWalletRequestInput {
+            wallet_id: wallet.wallet_id,
             intent: transfer_intent(10, "0x1111111111111111111111111111111111111111"),
             explanation: "inactive eval".to_string(),
             dedup_key: Some("binding-inactive-eval".to_string()),
@@ -189,4 +217,76 @@ fn inactive_policy_cannot_be_bound_or_evaluated() {
     );
     let err = submit.expect_err("inactive policy should fail closed on evaluation");
     assert_eq!(err.reason_code, format!("policy_inactive::{policy_id}"));
+}
+
+#[test]
+fn legacy_agent_policy_binding_input_populates_authoritative_binding_map() {
+    let controller = principal(42);
+    let approver = principal(9);
+    let agent_principal = principal(1);
+    let owner = principal(7);
+    let (pic, canister_id) = setup_canister(vec![approver], controller);
+
+    let policy_id = create_policy(
+        &pic,
+        canister_id,
+        controller,
+        owner,
+        allow_transfer_spec(100, false),
+    );
+
+    let create: ApiResult<CreateAgentResponse> = update_call(
+        &pic,
+        canister_id,
+        controller,
+        "create_agent",
+        encode_one(CreateAgentInput {
+            principal: agent_principal,
+            label: "legacy-binding".to_string(),
+            metadata: None,
+            policy_binding: Some(policy_id.clone()),
+        })
+        .expect("create input should encode"),
+    );
+    let created = create.expect("agent creation should succeed");
+    let wallet = register_user_and_create_wallet(
+        &pic,
+        canister_id,
+        agent_principal,
+        agent_principal,
+        "agent-wallet",
+    );
+
+    assert_eq!(
+        created.agent.policy_binding, None,
+        "legacy per-agent policy field should no longer be authoritative"
+    );
+
+    let binding: ApiResult<backend::domain::policy::AgentPolicyBinding> = query_call(
+        &pic,
+        canister_id,
+        controller,
+        "get_agent_policy_binding",
+        encode_one(created.agent.agent_id.clone()).expect("agent id should encode"),
+    );
+    let binding = binding.expect("authoritative binding should be created");
+    assert_eq!(binding.policy_ids, vec![policy_id.clone()]);
+
+    let submit: ApiResult<backend::api::dto::SubmitAgentWalletRequestResponse> = update_call(
+        &pic,
+        canister_id,
+        agent_principal,
+        "submit_agent_wallet_request",
+        encode_one(SubmitAgentWalletRequestInput {
+            wallet_id: wallet.wallet_id,
+            intent: transfer_intent(10, "0x1111111111111111111111111111111111111111"),
+            explanation: "legacy mapped".to_string(),
+            dedup_key: Some("legacy-mapped-binding".to_string()),
+        })
+        .expect("submit input should encode"),
+    );
+    assert_eq!(
+        submit.expect("submission should use mapped binding").status,
+        RequestStatus::Approved
+    );
 }

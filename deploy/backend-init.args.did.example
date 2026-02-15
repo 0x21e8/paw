@@ -1,0 +1,8 @@
+(
+  record {
+    approvers = vec {
+      principal "rrkah-fqaaa-aaaaa-aaaaq-cai";
+    };
+    config = null;
+  }
+)

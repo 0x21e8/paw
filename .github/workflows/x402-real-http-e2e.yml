@@ -1,0 +1,32 @@
+name: x402-real-http-e2e
+
+on:
+  pull_request:
+    paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "src/**"
+      - "tests/**"
+      - "scripts/deploy-erc3009-anvil.sh"
+      - ".github/workflows/x402-real-http-e2e.yml"
+  push:
+    branches:
+      - main
+
+jobs:
+  x402-real-http-e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust Toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Foundry
+        uses: foundry-rs/foundry-toolchain@v1
+
+      - name: Run Real x402 HTTP E2E
+        run: cargo test --test e2e_x402_real_http -- --ignored --nocapture --test-threads 1

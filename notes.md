@@ -1,0 +1,13 @@
+- Make it multitenant
+- Show address and balance (incl. tokens). Do this in the frontend
+- Configure chain / Settings in UI
+- Example policies
+- Policy builder
+- Allow agents to create policies
+- Policy simulation
+- Landing page
+- Docs
+- Logging
+- Observables
+- Benchmarks
+- SDK

@@ -7,10 +7,16 @@ use ic_stable_structures::storable::Bound;
 use ic_stable_structures::{DefaultMemoryImpl, StableBTreeMap, StableCell, Storable};
 use serde::{Deserialize, Serialize};
 
+use crate::domain::agent::{AgentInvite, AgentRecord, AgentStatus, InviteStatus};
 use crate::domain::audit::AuditEvent;
-use crate::domain::policy::Policy;
+use crate::domain::policy::{
+    AgentPolicyBinding, ChainType, PolicyChangeRequestRecord, PolicyHead, PolicyLifecycleStatus,
+    PolicySpec, PolicyVersionRecord, SpendWindowAggregate,
+};
 use crate::domain::request::AgentWalletRequest;
-use crate::state::ids::format_request_id;
+use crate::state::ids::{
+    format_agent_id, format_invite_id, format_policy_change_id, format_policy_id, format_request_id,
+};
 
 type Memory = VirtualMemory<DefaultMemoryImpl>;
 
@@ -23,6 +29,23 @@ const MEMORY_ID_DEDUP_INDEX: MemoryId = MemoryId::new(5);
 const MEMORY_ID_TX_HASH_INDEX: MemoryId = MemoryId::new(6);
 const MEMORY_ID_SPEND_HOLDS: MemoryId = MemoryId::new(7);
 const MEMORY_ID_X402_RESULT_INDEX: MemoryId = MemoryId::new(8);
+const MEMORY_ID_AGENTS: MemoryId = MemoryId::new(9);
+const MEMORY_ID_AGENT_PRINCIPAL_INDEX: MemoryId = MemoryId::new(10);
+const MEMORY_ID_AGENT_COUNTER: MemoryId = MemoryId::new(11);
+const MEMORY_ID_INVITES: MemoryId = MemoryId::new(12);
+const MEMORY_ID_PENDING_INVITES: MemoryId = MemoryId::new(13);
+const MEMORY_ID_INVITE_COUNTER: MemoryId = MemoryId::new(14);
+const MEMORY_ID_X402_NONCE_INDEX: MemoryId = MemoryId::new(15);
+
+const MEMORY_ID_POLICY_HEADS_V2: MemoryId = MemoryId::new(30);
+const MEMORY_ID_POLICY_VERSIONS_V2: MemoryId = MemoryId::new(31);
+const MEMORY_ID_POLICY_CHANGES_V2: MemoryId = MemoryId::new(32);
+const MEMORY_ID_AGENT_POLICY_BINDINGS_V2: MemoryId = MemoryId::new(33);
+const MEMORY_ID_POLICY_COUNTERS_V2: MemoryId = MemoryId::new(34);
+const MEMORY_ID_SPEND_WINDOWS_V2: MemoryId = MemoryId::new(35);
+
+const DEDUP_RETENTION_NS: u64 = 86_400_000_000_000;
+const REPLAY_RETENTION_NS: u64 = 604_800_000_000_000;
 
 #[derive(CandidType, Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 struct AuditTrail {
@@ -36,6 +59,20 @@ pub struct SpendHold {
     pub amount: u128,
     pub created_at_ns: u64,
     pub released_at_ns: Option<u64>,
+}
+
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+struct ReplayIndexEntry {
+    request_id: String,
+    recorded_at_ns: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LoadActivePolicyError {
+    NotFound(String),
+    Inactive(String),
+    ChainMismatch(String),
+    VersionMissing(String),
 }
 
 impl Storable for AgentWalletRequest {
@@ -86,6 +123,134 @@ impl Storable for SpendHold {
     const BOUND: Bound = Bound::Unbounded;
 }
 
+impl Storable for AgentRecord {
+    fn to_bytes(&self) -> Cow<'_, [u8]> {
+        Cow::Owned(encode_one(self).expect("failed to encode AgentRecord"))
+    }
+
+    fn into_bytes(self) -> Vec<u8> {
+        encode_one(self).expect("failed to encode AgentRecord")
+    }
+
+    fn from_bytes(bytes: Cow<[u8]>) -> Self {
+        decode_one(bytes.as_ref()).expect("failed to decode AgentRecord")
+    }
+
+    const BOUND: Bound = Bound::Unbounded;
+}
+
+impl Storable for AgentInvite {
+    fn to_bytes(&self) -> Cow<'_, [u8]> {
+        Cow::Owned(encode_one(self).expect("failed to encode AgentInvite"))
+    }
+
+    fn into_bytes(self) -> Vec<u8> {
+        encode_one(self).expect("failed to encode AgentInvite")
+    }
+
+    fn from_bytes(bytes: Cow<[u8]>) -> Self {
+        decode_one(bytes.as_ref()).expect("failed to decode AgentInvite")
+    }
+
+    const BOUND: Bound = Bound::Unbounded;
+}
+
+impl Storable for PolicyHead {
+    fn to_bytes(&self) -> Cow<'_, [u8]> {
+        Cow::Owned(encode_one(self).expect("failed to encode PolicyHead"))
+    }
+
+    fn into_bytes(self) -> Vec<u8> {
+        encode_one(self).expect("failed to encode PolicyHead")
+    }
+
+    fn from_bytes(bytes: Cow<[u8]>) -> Self {
+        decode_one(bytes.as_ref()).expect("failed to decode PolicyHead")
+    }
+
+    const BOUND: Bound = Bound::Unbounded;
+}
+
+impl Storable for PolicyChangeRequestRecord {
+    fn to_bytes(&self) -> Cow<'_, [u8]> {
+        Cow::Owned(encode_one(self).expect("failed to encode PolicyChangeRequestRecord"))
+    }
+
+    fn into_bytes(self) -> Vec<u8> {
+        encode_one(self).expect("failed to encode PolicyChangeRequestRecord")
+    }
+
+    fn from_bytes(bytes: Cow<[u8]>) -> Self {
+        decode_one(bytes.as_ref()).expect("failed to decode PolicyChangeRequestRecord")
+    }
+
+    const BOUND: Bound = Bound::Unbounded;
+}
+
+impl Storable for PolicyVersionRecord {
+    fn to_bytes(&self) -> Cow<'_, [u8]> {
+        Cow::Owned(encode_one(self).expect("failed to encode PolicyVersionRecord"))
+    }
+
+    fn into_bytes(self) -> Vec<u8> {
+        encode_one(self).expect("failed to encode PolicyVersionRecord")
+    }
+
+    fn from_bytes(bytes: Cow<[u8]>) -> Self {
+        decode_one(bytes.as_ref()).expect("failed to decode PolicyVersionRecord")
+    }
+
+    const BOUND: Bound = Bound::Unbounded;
+}
+
+impl Storable for AgentPolicyBinding {
+    fn to_bytes(&self) -> Cow<'_, [u8]> {
+        Cow::Owned(encode_one(self).expect("failed to encode AgentPolicyBinding"))
+    }
+
+    fn into_bytes(self) -> Vec<u8> {
+        encode_one(self).expect("failed to encode AgentPolicyBinding")
+    }
+
+    fn from_bytes(bytes: Cow<[u8]>) -> Self {
+        decode_one(bytes.as_ref()).expect("failed to decode AgentPolicyBinding")
+    }
+
+    const BOUND: Bound = Bound::Unbounded;
+}
+
+impl Storable for SpendWindowAggregate {
+    fn to_bytes(&self) -> Cow<'_, [u8]> {
+        Cow::Owned(encode_one(self).expect("failed to encode SpendWindowAggregate"))
+    }
+
+    fn into_bytes(self) -> Vec<u8> {
+        encode_one(self).expect("failed to encode SpendWindowAggregate")
+    }
+
+    fn from_bytes(bytes: Cow<[u8]>) -> Self {
+        decode_one(bytes.as_ref()).expect("failed to decode SpendWindowAggregate")
+    }
+
+    const BOUND: Bound = Bound::Unbounded;
+}
+
+impl Storable for ReplayIndexEntry {
+    fn to_bytes(&self) -> Cow<'_, [u8]> {
+        Cow::Owned(encode_one(self).expect("failed to encode ReplayIndexEntry"))
+    }
+
+    fn into_bytes(self) -> Vec<u8> {
+        encode_one(self).expect("failed to encode ReplayIndexEntry")
+    }
+
+    fn from_bytes(bytes: Cow<[u8]>) -> Self {
+        decode_one(bytes.as_ref()).expect("failed to decode ReplayIndexEntry")
+    }
+
+    const BOUND: Bound = Bound::Unbounded;
+}
+
 thread_local! {
     static MEMORY_MANAGER: RefCell<MemoryManager<DefaultMemoryImpl>> =
         RefCell::new(MemoryManager::init(DefaultMemoryImpl::default()));
@@ -110,11 +275,11 @@ thread_local! {
         StableCell::init(memory(MEMORY_ID_REQUEST_COUNTER), 0)
     );
 
-    static DEDUP_INDEX: RefCell<StableBTreeMap<String, String, Memory>> = RefCell::new(
+    static DEDUP_INDEX: RefCell<StableBTreeMap<String, ReplayIndexEntry, Memory>> = RefCell::new(
         StableBTreeMap::init(memory(MEMORY_ID_DEDUP_INDEX))
     );
 
-    static TX_HASH_INDEX: RefCell<StableBTreeMap<String, String, Memory>> = RefCell::new(
+    static TX_HASH_INDEX: RefCell<StableBTreeMap<String, ReplayIndexEntry, Memory>> = RefCell::new(
         StableBTreeMap::init(memory(MEMORY_ID_TX_HASH_INDEX))
     );
 
@@ -122,17 +287,65 @@ thread_local! {
         StableBTreeMap::init(memory(MEMORY_ID_SPEND_HOLDS))
     );
 
-    static X402_RESULT_INDEX: RefCell<StableBTreeMap<String, String, Memory>> = RefCell::new(
+    static X402_RESULT_INDEX: RefCell<StableBTreeMap<String, ReplayIndexEntry, Memory>> = RefCell::new(
         StableBTreeMap::init(memory(MEMORY_ID_X402_RESULT_INDEX))
+    );
+
+    static X402_NONCE_INDEX: RefCell<StableBTreeMap<String, ReplayIndexEntry, Memory>> = RefCell::new(
+        StableBTreeMap::init(memory(MEMORY_ID_X402_NONCE_INDEX))
+    );
+
+    static AGENTS: RefCell<StableBTreeMap<String, AgentRecord, Memory>> = RefCell::new(
+        StableBTreeMap::init(memory(MEMORY_ID_AGENTS))
+    );
+
+    static AGENT_PRINCIPAL_INDEX: RefCell<StableBTreeMap<String, String, Memory>> = RefCell::new(
+        StableBTreeMap::init(memory(MEMORY_ID_AGENT_PRINCIPAL_INDEX))
+    );
+
+    static AGENT_COUNTER: RefCell<StableCell<u64, Memory>> = RefCell::new(
+        StableCell::init(memory(MEMORY_ID_AGENT_COUNTER), 0)
+    );
+
+    static INVITES: RefCell<StableBTreeMap<String, AgentInvite, Memory>> = RefCell::new(
+        StableBTreeMap::init(memory(MEMORY_ID_INVITES))
+    );
+
+    static PENDING_INVITES: RefCell<StableBTreeMap<String, bool, Memory>> = RefCell::new(
+        StableBTreeMap::init(memory(MEMORY_ID_PENDING_INVITES))
+    );
+
+    static INVITE_COUNTER: RefCell<StableCell<u64, Memory>> = RefCell::new(
+        StableCell::init(memory(MEMORY_ID_INVITE_COUNTER), 0)
+    );
+
+    static POLICY_HEADS_V2: RefCell<StableBTreeMap<String, PolicyHead, Memory>> = RefCell::new(
+        StableBTreeMap::init(memory(MEMORY_ID_POLICY_HEADS_V2))
+    );
+
+    static POLICY_VERSIONS_V2: RefCell<StableBTreeMap<String, PolicyVersionRecord, Memory>> = RefCell::new(
+        StableBTreeMap::init(memory(MEMORY_ID_POLICY_VERSIONS_V2))
+    );
+
+    static POLICY_CHANGES_V2: RefCell<StableBTreeMap<String, PolicyChangeRequestRecord, Memory>> = RefCell::new(
+        StableBTreeMap::init(memory(MEMORY_ID_POLICY_CHANGES_V2))
+    );
+
+    static AGENT_POLICY_BINDINGS_V2: RefCell<StableBTreeMap<String, AgentPolicyBinding, Memory>> = RefCell::new(
+        StableBTreeMap::init(memory(MEMORY_ID_AGENT_POLICY_BINDINGS_V2))
+    );
+
+    static POLICY_COUNTERS_V2: RefCell<StableBTreeMap<String, u64, Memory>> = RefCell::new(
+        StableBTreeMap::init(memory(MEMORY_ID_POLICY_COUNTERS_V2))
+    );
+
+    static SPEND_WINDOWS_V2: RefCell<StableBTreeMap<String, SpendWindowAggregate, Memory>> = RefCell::new(
+        StableBTreeMap::init(memory(MEMORY_ID_SPEND_WINDOWS_V2))
     );
 }
 
 fn memory(memory_id: MemoryId) -> Memory {
     MEMORY_MANAGER.with(|memory_manager| memory_manager.borrow().get(memory_id))
-}
-
-pub fn current_policy() -> Policy {
-    Policy::default()
 }
 
 pub fn set_approvers(approvers: Vec<Principal>) {
@@ -157,6 +370,34 @@ pub fn next_request_id() -> String {
         counter.set(next);
         format_request_id(next)
     })
+}
+
+pub fn next_agent_id() -> String {
+    AGENT_COUNTER.with(|counter| {
+        let mut counter = counter.borrow_mut();
+        let next = (*counter.get()).saturating_add(1);
+        counter.set(next);
+        format_agent_id(next)
+    })
+}
+
+pub fn next_invite_id() -> String {
+    INVITE_COUNTER.with(|counter| {
+        let mut counter = counter.borrow_mut();
+        let next = (*counter.get()).saturating_add(1);
+        counter.set(next);
+        format_invite_id(next)
+    })
+}
+
+pub fn next_policy_id() -> String {
+    let next = next_policy_counter("policy_id");
+    format_policy_id(next)
+}
+
+pub fn next_policy_change_id() -> String {
+    let next = next_policy_counter("policy_change_id");
+    format_policy_change_id(next)
 }
 
 pub fn insert_request(request: AgentWalletRequest) {
@@ -222,33 +463,61 @@ pub fn pending_approval_ids() -> Vec<String> {
     })
 }
 
-pub fn find_request_by_dedup_key(caller: &Principal, dedup_key: &str) -> Option<String> {
+pub fn find_request_by_dedup_key(
+    caller: &Principal,
+    dedup_key: &str,
+    timestamp_ns: u64,
+) -> Option<String> {
     DEDUP_INDEX.with(|dedup_index| {
-        dedup_index
-            .borrow()
-            .get(&dedup_index_key(caller, dedup_key))
-            .map(|request_id| request_id.to_string())
+        let mut dedup_index = dedup_index.borrow_mut();
+        let key = dedup_index_key(caller, dedup_key);
+        let entry = dedup_index.get(&key)?;
+
+        if replay_entry_is_expired(&entry, DEDUP_RETENTION_NS, timestamp_ns) {
+            dedup_index.remove(&key);
+            return None;
+        }
+
+        Some(entry.request_id)
     })
 }
 
-pub fn insert_dedup_key(caller: &Principal, dedup_key: &str, request_id: &str) {
+pub fn insert_dedup_key(caller: &Principal, dedup_key: &str, request_id: &str, timestamp_ns: u64) {
     DEDUP_INDEX.with(|dedup_index| {
-        dedup_index
-            .borrow_mut()
-            .insert(dedup_index_key(caller, dedup_key), request_id.to_string());
+        dedup_index.borrow_mut().insert(
+            dedup_index_key(caller, dedup_key),
+            ReplayIndexEntry {
+                request_id: request_id.to_string(),
+                recorded_at_ns: timestamp_ns,
+            },
+        );
     });
 }
 
-pub fn record_tx_hash(tx_hash: &str, request_id: &str) -> Result<(), String> {
+pub fn record_tx_hash(tx_hash: &str, request_id: &str, timestamp_ns: u64) -> Result<(), String> {
     TX_HASH_INDEX.with(|tx_hash_index| {
         let mut tx_hash_index = tx_hash_index.borrow_mut();
-        match tx_hash_index.get(&tx_hash.to_string()) {
-            Some(existing_request_id) if existing_request_id != request_id => {
-                Err(existing_request_id.to_string())
+        let key = tx_hash.to_string();
+        match tx_hash_index.get(&key) {
+            Some(existing)
+                if !replay_entry_is_expired(&existing, REPLAY_RETENTION_NS, timestamp_ns)
+                    && existing.request_id != request_id =>
+            {
+                Err(existing.request_id)
             }
-            Some(_) => Ok(()),
-            None => {
-                tx_hash_index.insert(tx_hash.to_string(), request_id.to_string());
+            Some(existing)
+                if !replay_entry_is_expired(&existing, REPLAY_RETENTION_NS, timestamp_ns) =>
+            {
+                Ok(())
+            }
+            _ => {
+                tx_hash_index.insert(
+                    key,
+                    ReplayIndexEntry {
+                        request_id: request_id.to_string(),
+                        recorded_at_ns: timestamp_ns,
+                    },
+                );
                 Ok(())
             }
         }
@@ -304,17 +573,357 @@ pub fn get_spend_hold(request_id: &str) -> Option<SpendHold> {
     SPEND_HOLDS.with(|spend_holds| spend_holds.borrow().get(&request_id.to_string()))
 }
 
-pub fn record_x402_result_submission(submission_id: &str, request_id: &str) -> Result<(), String> {
+pub fn record_x402_result_submission(
+    caller: Principal,
+    request_id: &str,
+    submission_id: &str,
+    timestamp_ns: u64,
+) -> Result<(), String> {
     X402_RESULT_INDEX.with(|result_index| {
         let mut result_index = result_index.borrow_mut();
-        let submission_key = submission_id.to_string();
+        let submission_key = x402_result_index_key(&caller, request_id, submission_id);
         match result_index.get(&submission_key) {
-            Some(existing_request_id) => Err(existing_request_id.to_string()),
-            None => {
-                result_index.insert(submission_key, request_id.to_string());
+            Some(existing)
+                if !replay_entry_is_expired(&existing, REPLAY_RETENTION_NS, timestamp_ns) =>
+            {
+                Err(existing.request_id)
+            }
+            _ => {
+                result_index.insert(
+                    submission_key,
+                    ReplayIndexEntry {
+                        request_id: request_id.to_string(),
+                        recorded_at_ns: timestamp_ns,
+                    },
+                );
                 Ok(())
             }
         }
+    })
+}
+
+pub fn has_x402_result_submission(
+    caller: Principal,
+    request_id: &str,
+    submission_id: &str,
+    timestamp_ns: u64,
+) -> bool {
+    X402_RESULT_INDEX.with(|result_index| {
+        let mut result_index = result_index.borrow_mut();
+        let key = x402_result_index_key(&caller, request_id, submission_id);
+        let Some(entry) = result_index.get(&key) else {
+            return false;
+        };
+
+        if replay_entry_is_expired(&entry, REPLAY_RETENTION_NS, timestamp_ns) {
+            result_index.remove(&key);
+            return false;
+        }
+
+        true
+    })
+}
+
+pub fn record_x402_nonce(
+    caller: Principal,
+    nonce: &str,
+    request_id: &str,
+    timestamp_ns: u64,
+) -> Result<(), String> {
+    X402_NONCE_INDEX.with(|nonce_index| {
+        let mut nonce_index = nonce_index.borrow_mut();
+        let nonce_key = x402_nonce_index_key(&caller, nonce);
+        match nonce_index.get(&nonce_key) {
+            Some(existing)
+                if !replay_entry_is_expired(&existing, REPLAY_RETENTION_NS, timestamp_ns) =>
+            {
+                Err(existing.request_id)
+            }
+            _ => {
+                nonce_index.insert(
+                    nonce_key,
+                    ReplayIndexEntry {
+                        request_id: request_id.to_string(),
+                        recorded_at_ns: timestamp_ns,
+                    },
+                );
+                Ok(())
+            }
+        }
+    })
+}
+
+pub fn has_x402_nonce(caller: Principal, nonce: &str, timestamp_ns: u64) -> bool {
+    X402_NONCE_INDEX.with(|nonce_index| {
+        let mut nonce_index = nonce_index.borrow_mut();
+        let key = x402_nonce_index_key(&caller, nonce);
+        let Some(entry) = nonce_index.get(&key) else {
+            return false;
+        };
+
+        if replay_entry_is_expired(&entry, REPLAY_RETENTION_NS, timestamp_ns) {
+            nonce_index.remove(&key);
+            return false;
+        }
+
+        true
+    })
+}
+
+pub fn insert_policy_head(head: PolicyHead) {
+    POLICY_HEADS_V2.with(|heads| {
+        heads.borrow_mut().insert(head.policy_id.clone(), head);
+    });
+}
+
+pub fn update_policy_head(head: PolicyHead) {
+    POLICY_HEADS_V2.with(|heads| {
+        heads.borrow_mut().insert(head.policy_id.clone(), head);
+    });
+}
+
+pub fn get_policy_head(policy_id: &str) -> Option<PolicyHead> {
+    POLICY_HEADS_V2.with(|heads| heads.borrow().get(&policy_id.to_string()))
+}
+
+pub fn list_policy_heads() -> Vec<PolicyHead> {
+    POLICY_HEADS_V2.with(|heads| {
+        heads
+            .borrow()
+            .iter()
+            .map(|entry| entry.value().clone())
+            .collect()
+    })
+}
+
+pub fn policy_version_key(policy_id: &str, version: u64) -> String {
+    format!("{policy_id}::v{version:020}")
+}
+
+pub fn insert_policy_version(record: PolicyVersionRecord) {
+    POLICY_VERSIONS_V2.with(|versions| {
+        versions.borrow_mut().insert(
+            policy_version_key(&record.policy_id, record.version),
+            record,
+        );
+    });
+}
+
+pub fn get_policy_version(policy_id: &str, version: u64) -> Option<PolicyVersionRecord> {
+    POLICY_VERSIONS_V2.with(|versions| {
+        versions
+            .borrow()
+            .get(&policy_version_key(policy_id, version))
+    })
+}
+
+pub fn list_policy_versions(policy_id: &str) -> Vec<PolicyVersionRecord> {
+    let prefix = format!("{policy_id}::v");
+    POLICY_VERSIONS_V2.with(|versions| {
+        versions
+            .borrow()
+            .iter()
+            .filter(|entry| entry.key().starts_with(&prefix))
+            .map(|entry| entry.value().clone())
+            .collect()
+    })
+}
+
+pub fn insert_policy_change_request(request: PolicyChangeRequestRecord) {
+    POLICY_CHANGES_V2.with(|requests| {
+        requests
+            .borrow_mut()
+            .insert(request.change_id.clone(), request);
+    });
+}
+
+pub fn update_policy_change_request(request: PolicyChangeRequestRecord) {
+    POLICY_CHANGES_V2.with(|requests| {
+        requests
+            .borrow_mut()
+            .insert(request.change_id.clone(), request);
+    });
+}
+
+pub fn get_policy_change_request(change_id: &str) -> Option<PolicyChangeRequestRecord> {
+    POLICY_CHANGES_V2.with(|requests| requests.borrow().get(&change_id.to_string()))
+}
+
+pub fn list_policy_change_requests() -> Vec<PolicyChangeRequestRecord> {
+    POLICY_CHANGES_V2.with(|requests| {
+        requests
+            .borrow()
+            .iter()
+            .map(|entry| entry.value().clone())
+            .collect()
+    })
+}
+
+pub fn set_agent_policy_binding(binding: AgentPolicyBinding) {
+    AGENT_POLICY_BINDINGS_V2.with(|bindings| {
+        bindings
+            .borrow_mut()
+            .insert(binding.agent_id.clone(), binding);
+    });
+}
+
+pub fn get_agent_policy_binding(agent_id: &str) -> Option<AgentPolicyBinding> {
+    AGENT_POLICY_BINDINGS_V2.with(|bindings| bindings.borrow().get(&agent_id.to_string()))
+}
+
+pub fn list_agent_policy_bindings() -> Vec<AgentPolicyBinding> {
+    AGENT_POLICY_BINDINGS_V2.with(|bindings| {
+        bindings
+            .borrow()
+            .iter()
+            .map(|entry| entry.value().clone())
+            .collect()
+    })
+}
+
+pub fn load_active_policy_specs(
+    policy_ids: &[String],
+    expected_chain_type: ChainType,
+) -> Result<Vec<(String, PolicySpec)>, LoadActivePolicyError> {
+    let mut out = Vec::with_capacity(policy_ids.len());
+
+    for policy_id in policy_ids {
+        let Some(head) = get_policy_head(policy_id) else {
+            return Err(LoadActivePolicyError::NotFound(policy_id.clone()));
+        };
+
+        if head.status != PolicyLifecycleStatus::Active {
+            return Err(LoadActivePolicyError::Inactive(policy_id.clone()));
+        }
+
+        if head.chain_type != expected_chain_type {
+            return Err(LoadActivePolicyError::ChainMismatch(policy_id.clone()));
+        }
+
+        let Some(version) = get_policy_version(policy_id, head.active_version) else {
+            return Err(LoadActivePolicyError::VersionMissing(policy_id.clone()));
+        };
+
+        out.push((policy_id.clone(), version.spec));
+    }
+
+    Ok(out)
+}
+
+pub fn put_spend_window_aggregate(aggregate: SpendWindowAggregate) {
+    SPEND_WINDOWS_V2.with(|windows| {
+        windows
+            .borrow_mut()
+            .insert(aggregate.key.clone(), aggregate);
+    });
+}
+
+pub fn get_spend_window_aggregate(key: &str) -> Option<SpendWindowAggregate> {
+    SPEND_WINDOWS_V2.with(|windows| windows.borrow().get(&key.to_string()))
+}
+
+pub fn list_spend_window_aggregates() -> Vec<SpendWindowAggregate> {
+    SPEND_WINDOWS_V2.with(|windows| {
+        windows
+            .borrow()
+            .iter()
+            .map(|entry| entry.value().clone())
+            .collect()
+    })
+}
+
+pub fn insert_agent(agent: AgentRecord) {
+    AGENT_PRINCIPAL_INDEX.with(|index| {
+        index
+            .borrow_mut()
+            .insert(agent.principal.to_text(), agent.agent_id.clone());
+    });
+
+    AGENTS.with(|agents| {
+        agents.borrow_mut().insert(agent.agent_id.clone(), agent);
+    });
+}
+
+pub fn update_agent(agent: AgentRecord) {
+    AGENTS.with(|agents| {
+        agents.borrow_mut().insert(agent.agent_id.clone(), agent);
+    });
+}
+
+pub fn get_agent(agent_id: &str) -> Option<AgentRecord> {
+    AGENTS.with(|agents| agents.borrow().get(&agent_id.to_string()))
+}
+
+pub fn get_agent_by_principal(principal: &Principal) -> Option<AgentRecord> {
+    let agent_id = AGENT_PRINCIPAL_INDEX
+        .with(|index| index.borrow().get(&principal.to_text()))
+        .map(|id| id.to_string())?;
+    get_agent(&agent_id)
+}
+
+pub fn list_agent_ids() -> Vec<String> {
+    AGENTS.with(|agents| {
+        agents
+            .borrow()
+            .iter()
+            .map(|entry| entry.key().clone())
+            .collect()
+    })
+}
+
+pub fn agent_exists_for_principal(principal: &Principal) -> bool {
+    AGENT_PRINCIPAL_INDEX.with(|index| index.borrow().get(&principal.to_text()).is_some())
+}
+
+pub fn is_agent_active(principal: &Principal) -> bool {
+    get_agent_by_principal(principal)
+        .map(|agent| agent.status == AgentStatus::Active)
+        .unwrap_or(false)
+}
+
+pub fn insert_invite(invite: AgentInvite) {
+    if invite.status == InviteStatus::Pending {
+        PENDING_INVITES.with(|pending| {
+            pending.borrow_mut().insert(invite.invite_id.clone(), true);
+        });
+    }
+
+    INVITES.with(|invites| {
+        invites
+            .borrow_mut()
+            .insert(invite.invite_id.clone(), invite);
+    });
+}
+
+pub fn update_invite(invite: AgentInvite) {
+    if invite.status == InviteStatus::Pending {
+        PENDING_INVITES.with(|pending| {
+            pending.borrow_mut().insert(invite.invite_id.clone(), true);
+        });
+    } else {
+        PENDING_INVITES.with(|pending| {
+            pending.borrow_mut().remove(&invite.invite_id);
+        });
+    }
+
+    INVITES.with(|invites| {
+        invites
+            .borrow_mut()
+            .insert(invite.invite_id.clone(), invite);
+    });
+}
+
+pub fn get_invite(invite_id: &str) -> Option<AgentInvite> {
+    INVITES.with(|invites| invites.borrow().get(&invite_id.to_string()))
+}
+
+pub fn list_pending_invite_ids() -> Vec<String> {
+    PENDING_INVITES.with(|pending_invites| {
+        pending_invites
+            .borrow()
+            .iter()
+            .map(|entry| entry.key().clone())
+            .collect()
     })
 }
 
@@ -328,8 +937,26 @@ pub fn reset_for_tests(approvers: Vec<Principal>) {
     TX_HASH_INDEX.with(|tx_hash_index| tx_hash_index.borrow_mut().clear_new());
     SPEND_HOLDS.with(|spend_holds| spend_holds.borrow_mut().clear_new());
     X402_RESULT_INDEX.with(|result_index| result_index.borrow_mut().clear_new());
+    X402_NONCE_INDEX.with(|nonce_index| nonce_index.borrow_mut().clear_new());
+    AGENTS.with(|agents| agents.borrow_mut().clear_new());
+    AGENT_PRINCIPAL_INDEX.with(|index| index.borrow_mut().clear_new());
+    INVITES.with(|invites| invites.borrow_mut().clear_new());
+    PENDING_INVITES.with(|pending| pending.borrow_mut().clear_new());
+
+    POLICY_HEADS_V2.with(|heads| heads.borrow_mut().clear_new());
+    POLICY_VERSIONS_V2.with(|versions| versions.borrow_mut().clear_new());
+    POLICY_CHANGES_V2.with(|changes| changes.borrow_mut().clear_new());
+    AGENT_POLICY_BINDINGS_V2.with(|bindings| bindings.borrow_mut().clear_new());
+    POLICY_COUNTERS_V2.with(|counters| counters.borrow_mut().clear_new());
+    SPEND_WINDOWS_V2.with(|windows| windows.borrow_mut().clear_new());
 
     REQUEST_COUNTER.with(|counter| {
+        counter.borrow_mut().set(0);
+    });
+    AGENT_COUNTER.with(|counter| {
+        counter.borrow_mut().set(0);
+    });
+    INVITE_COUNTER.with(|counter| {
         counter.borrow_mut().set(0);
     });
 
@@ -340,17 +967,58 @@ fn dedup_index_key(caller: &Principal, dedup_key: &str) -> String {
     format!("{caller}::{dedup_key}")
 }
 
+fn replay_entry_is_expired(entry: &ReplayIndexEntry, retention_ns: u64, now_ns: u64) -> bool {
+    now_ns.saturating_sub(entry.recorded_at_ns) > retention_ns
+}
+
+fn x402_result_index_key(caller: &Principal, request_id: &str, submission_id: &str) -> String {
+    format!("{caller}::{request_id}::{submission_id}")
+}
+
+fn x402_nonce_index_key(caller: &Principal, nonce: &str) -> String {
+    format!("{caller}::{nonce}")
+}
+
+fn next_policy_counter(counter_key: &str) -> u64 {
+    POLICY_COUNTERS_V2.with(|counters| {
+        let mut counters = counters.borrow_mut();
+        let counter_key = counter_key.to_string();
+        let next = counters.get(&counter_key).unwrap_or(0).saturating_add(1);
+        counters.insert(counter_key, next);
+        next
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use candid::Principal;
 
+    use crate::domain::policy::{
+        AgentPolicyBinding, ChainType, PolicyChangeStatus, PolicyHead, PolicyLifecycleStatus,
+        PolicySpec, PolicyVersionRecord,
+    };
+
     use super::{
-        insert_pending_approval, next_request_id, pending_approval_ids, remove_pending_approval,
-        reset_for_tests,
+        find_request_by_dedup_key, get_agent_policy_binding, get_policy_head, get_policy_version,
+        has_x402_nonce, has_x402_result_submission, insert_dedup_key, insert_pending_approval,
+        insert_policy_change_request, insert_policy_head, insert_policy_version,
+        list_pending_invite_ids, list_policy_change_requests, next_agent_id, next_invite_id,
+        next_policy_change_id, next_policy_id, next_request_id, pending_approval_ids,
+        policy_version_key, record_tx_hash, record_x402_nonce, record_x402_result_submission,
+        remove_pending_approval, reset_for_tests, set_agent_policy_binding, DEDUP_RETENTION_NS,
+        REPLAY_RETENTION_NS,
     };
 
     fn principal(seed: u8) -> Principal {
         Principal::self_authenticating([seed; 32])
+    }
+
+    fn empty_spec() -> PolicySpec {
+        PolicySpec {
+            rules: vec![],
+            condition_sets: vec![],
+            aggregations: vec![],
+        }
     }
 
     #[test]
@@ -381,5 +1049,142 @@ mod tests {
 
         assert_eq!(next_request_id(), "req-00000000000000000001");
         assert_eq!(next_request_id(), "req-00000000000000000002");
+    }
+
+    #[test]
+    fn agent_invite_and_policy_ids_are_deterministic_and_ordered() {
+        reset_for_tests(vec![]);
+
+        assert_eq!(next_agent_id(), "agt-00000000000000000001");
+        assert_eq!(next_agent_id(), "agt-00000000000000000002");
+        assert_eq!(next_invite_id(), "inv-00000000000000000001");
+        assert_eq!(next_invite_id(), "inv-00000000000000000002");
+        assert_eq!(next_policy_id(), "pol-00000000000000000001");
+        assert_eq!(next_policy_id(), "pol-00000000000000000002");
+        assert_eq!(next_policy_change_id(), "polchg-00000000000000000001");
+        assert_eq!(next_policy_change_id(), "polchg-00000000000000000002");
+    }
+
+    #[test]
+    fn pending_invite_index_starts_empty() {
+        reset_for_tests(vec![]);
+        assert!(list_pending_invite_ids().is_empty());
+    }
+
+    #[test]
+    fn dedup_and_replay_indexes_expire_after_retention_window() {
+        reset_for_tests(vec![]);
+        let caller = principal(1);
+        let req1 = "req-00000000000000000001";
+        let req2 = "req-00000000000000000002";
+
+        insert_dedup_key(&caller, "dedup-key", req1, 1);
+        assert_eq!(
+            find_request_by_dedup_key(&caller, "dedup-key", 2),
+            Some(req1.to_string())
+        );
+        assert_eq!(
+            find_request_by_dedup_key(&caller, "dedup-key", DEDUP_RETENTION_NS + 2),
+            None
+        );
+
+        record_tx_hash("0xhash", req1, 1).expect("first tx hash insert should pass");
+        assert!(record_tx_hash("0xhash", req2, 2).is_err());
+        assert!(record_tx_hash("0xhash", req2, REPLAY_RETENTION_NS + 2).is_ok());
+
+        record_x402_result_submission(caller, req1, "submission", 1)
+            .expect("first submission id should pass");
+        assert!(has_x402_result_submission(caller, req1, "submission", 2));
+        assert!(!has_x402_result_submission(
+            caller,
+            req1,
+            "submission",
+            REPLAY_RETENTION_NS + 2
+        ));
+        assert!(
+            record_x402_result_submission(caller, req2, "submission", REPLAY_RETENTION_NS + 3)
+                .is_ok()
+        );
+
+        record_x402_nonce(caller, "nonce-1", req1, 1).expect("first nonce should pass");
+        assert!(has_x402_nonce(caller, "nonce-1", 2));
+        assert!(!has_x402_nonce(caller, "nonce-1", REPLAY_RETENTION_NS + 2));
+        assert!(record_x402_nonce(caller, "nonce-1", req2, REPLAY_RETENTION_NS + 3).is_ok());
+    }
+
+    #[test]
+    fn policy_head_version_and_changes_persist() {
+        reset_for_tests(vec![]);
+
+        let policy_id = next_policy_id();
+        let head = PolicyHead {
+            policy_id: policy_id.clone(),
+            owner_id: principal(7),
+            chain_type: ChainType::Evm,
+            status: PolicyLifecycleStatus::Active,
+            active_version: 1,
+            created_at_ns: 10,
+            updated_at_ns: 10,
+        };
+
+        insert_policy_head(head.clone());
+        insert_policy_version(PolicyVersionRecord {
+            policy_id: policy_id.clone(),
+            version: 1,
+            spec: empty_spec(),
+            created_by: principal(7),
+            created_at_ns: 10,
+        });
+
+        insert_policy_change_request(crate::domain::policy::PolicyChangeRequestRecord {
+            change_id: next_policy_change_id(),
+            policy_id: policy_id.clone(),
+            base_version: 1,
+            proposed_spec: empty_spec(),
+            explanation: "test".to_string(),
+            proposed_by: principal(7),
+            status: PolicyChangeStatus::Pending,
+            decided_by: None,
+            created_at_ns: 11,
+            decided_at_ns: None,
+        });
+
+        assert_eq!(get_policy_head(&policy_id), Some(head));
+        assert!(get_policy_version(&policy_id, 1).is_some());
+        assert_eq!(list_policy_change_requests().len(), 1);
+    }
+
+    #[test]
+    fn policy_binding_crud_is_deterministic() {
+        reset_for_tests(vec![]);
+
+        let binding = AgentPolicyBinding {
+            agent_id: "agt-00000000000000000001".to_string(),
+            policy_ids: vec![
+                "pol-00000000000000000001".to_string(),
+                "pol-00000000000000000002".to_string(),
+            ],
+            updated_at_ns: 1,
+        };
+
+        set_agent_policy_binding(binding.clone());
+
+        assert_eq!(
+            get_agent_policy_binding("agt-00000000000000000001"),
+            Some(binding)
+        );
+    }
+
+    #[test]
+    fn version_key_is_lexicographically_sorted_by_version() {
+        let policy_id = "pol-00000000000000000001";
+        let v1 = policy_version_key(policy_id, 1);
+        let v10 = policy_version_key(policy_id, 10);
+        let v2 = policy_version_key(policy_id, 2);
+
+        let mut keys = vec![v10.clone(), v2.clone(), v1.clone()];
+        keys.sort();
+
+        assert_eq!(keys, vec![v1, v2, v10]);
     }
 }

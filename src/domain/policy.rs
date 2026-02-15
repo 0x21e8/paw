@@ -1,8 +1,139 @@
-use candid::CandidType;
+use candid::{CandidType, Principal};
 use serde::{Deserialize, Serialize};
 
-use crate::domain::audit::ReasonCode;
-use crate::domain::request::RequestIntent;
+use crate::domain::execution::TxContext;
+
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub enum ChainType {
+    Evm,
+}
+
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub enum PolicyAction {
+    Allow,
+    Deny,
+}
+
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub enum FieldSource {
+    Tx,
+    X402,
+    System,
+    Aggregation,
+}
+
+impl FieldSource {
+    fn as_reason_fragment(&self) -> &'static str {
+        match self {
+            Self::Tx => "tx",
+            Self::X402 => "x402",
+            Self::System => "system",
+            Self::Aggregation => "aggregation",
+        }
+    }
+}
+
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub enum ConditionOperator {
+    Eq,
+    In,
+    NotIn,
+    Lte,
+    Gte,
+}
+
+impl ConditionOperator {
+    fn as_reason_fragment(&self) -> &'static str {
+        match self {
+            Self::Eq => "eq",
+            Self::In => "in",
+            Self::NotIn => "not_in",
+            Self::Lte => "lte",
+            Self::Gte => "gte",
+        }
+    }
+}
+
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub enum ConditionValue {
+    Text(String),
+    Nat(u128),
+    TextList(Vec<String>),
+    ConditionSetRef(String),
+}
+
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct PolicyCondition {
+    pub field_source: FieldSource,
+    pub field: String,
+    pub operator: ConditionOperator,
+    pub value: ConditionValue,
+}
+
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct PolicyRule {
+    pub id: String,
+    pub method: String,
+    pub action: PolicyAction,
+    pub require_approval: bool,
+    pub conditions: Vec<PolicyCondition>,
+}
+
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct ConditionSet {
+    pub id: String,
+    pub values: Vec<String>,
+}
+
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct AggregationFilter {
+    pub field: String,
+    pub op: ConditionOperator,
+    pub value: ConditionValue,
+}
+
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct AggregationRule {
+    pub id: String,
+    pub metric: String,
+    pub window_seconds: u64,
+    pub group_by: Vec<String>,
+    pub filters: Vec<AggregationFilter>,
+    pub limit: u128,
+}
+
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct PolicySpec {
+    pub rules: Vec<PolicyRule>,
+    pub condition_sets: Vec<ConditionSet>,
+    pub aggregations: Vec<AggregationRule>,
+}
+
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct PolicyHead {
+    pub policy_id: String,
+    pub owner_id: Principal,
+    pub chain_type: ChainType,
+    pub status: PolicyLifecycleStatus,
+    pub active_version: u64,
+    pub created_at_ns: u64,
+    pub updated_at_ns: u64,
+}
+
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub enum PolicyLifecycleStatus {
+    Active,
+    Inactive,
+}
+
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct PolicyVersionRecord {
+    pub policy_id: String,
+    pub version: u64,
+    pub spec: PolicySpec,
+    pub created_by: Principal,
+    pub created_at_ns: u64,
+}
 
 #[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub enum PolicyDecision {
@@ -17,547 +148,407 @@ pub struct PolicyExplain {
     pub matched_rules: Vec<String>,
     pub failed_conditions: Vec<String>,
     pub reason_code: String,
+    pub evaluated_policies: Vec<String>,
 }
 
 #[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-pub struct X402PolicyContext {
-    pub resource_origin: String,
-    pub network: String,
-    pub asset: String,
-    pub pay_to: String,
-    pub amount: u128,
+pub enum PolicyChangeStatus {
+    Pending,
+    Approved,
+    Rejected,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum PolicyRuleAction {
-    AutoApprove,
-    Escalate,
-    Deny,
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct PolicyChangeRequestRecord {
+    pub change_id: String,
+    pub policy_id: String,
+    pub base_version: u64,
+    pub proposed_spec: PolicySpec,
+    pub explanation: String,
+    pub proposed_by: Principal,
+    pub status: PolicyChangeStatus,
+    pub decided_by: Option<Principal>,
+    pub created_at_ns: u64,
+    pub decided_at_ns: Option<u64>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PolicyRule {
-    pub id: String,
-    pub method: String,
-    pub action: PolicyRuleAction,
-    pub to_equals: Option<String>,
-    pub amount_lte: Option<u128>,
-    pub amount_gte: Option<u128>,
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct AgentPolicyBinding {
+    pub agent_id: String,
+    pub policy_ids: Vec<String>,
+    pub updated_at_ns: u64,
 }
 
-impl PolicyRule {
-    pub fn new(id: impl Into<String>, method: impl Into<String>, action: PolicyRuleAction) -> Self {
-        Self {
-            id: id.into(),
-            method: method.into(),
-            action,
-            to_equals: None,
-            amount_lte: None,
-            amount_gte: None,
-        }
-    }
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct SpendWindowAggregate {
+    pub key: String,
+    pub amount_reserved: u128,
+    pub amount_settled: u128,
+    pub updated_at_ns: u64,
+}
 
-    pub fn with_to_equals(mut self, to_equals: impl Into<String>) -> Self {
-        self.to_equals = Some(to_equals.into());
-        self
-    }
+enum FieldValue {
+    Text(String),
+    Nat(u128),
+}
 
-    pub fn with_amount_lte(mut self, amount_lte: u128) -> Self {
-        self.amount_lte = Some(amount_lte);
-        self
-    }
+pub fn evaluate_policy_specs(
+    method: &str,
+    specs: &[(String, &PolicySpec)],
+    ctx: &TxContext,
+) -> PolicyExplain {
+    let mut matched_rules = Vec::new();
+    let mut failed_conditions = Vec::new();
+    let mut evaluated_policies = Vec::new();
+    let mut saw_allow = false;
+    let mut saw_escalating_allow = false;
 
-    pub fn with_amount_gte(mut self, amount_gte: u128) -> Self {
-        self.amount_gte = Some(amount_gte);
-        self
-    }
+    for (policy_id, spec) in specs {
+        evaluated_policies.push(policy_id.clone());
 
-    fn matches(&self, intent: &RequestIntent, failed_conditions: &mut Vec<String>) -> bool {
-        let mut matched = true;
+        for rule in spec.rules.iter().filter(|r| r.method == method) {
+            let matched = rule
+                .conditions
+                .iter()
+                .all(|cond| condition_matches(cond, ctx, spec, &mut failed_conditions, &rule.id));
 
-        if let Some(to_equals) = &self.to_equals {
-            if !to_equals.eq_ignore_ascii_case(&intent.to) {
-                failed_conditions.push(format!("{}::tx.to", self.id));
-                matched = false;
+            if !matched {
+                continue;
+            }
+
+            matched_rules.push(format!("{policy_id}::{}", rule.id));
+
+            if rule.action == PolicyAction::Deny {
+                return PolicyExplain {
+                    decision: PolicyDecision::Deny,
+                    matched_rules,
+                    failed_conditions,
+                    reason_code: format!("policy_deny::{policy_id}::{}", rule.id),
+                    evaluated_policies,
+                };
+            }
+
+            saw_allow = true;
+            if rule.require_approval {
+                saw_escalating_allow = true;
             }
         }
-
-        if let Some(amount_lte) = self.amount_lte {
-            if intent.amount > amount_lte {
-                failed_conditions.push(format!("{}::tx.amount_lte", self.id));
-                matched = false;
-            }
-        }
-
-        if let Some(amount_gte) = self.amount_gte {
-            if intent.amount < amount_gte {
-                failed_conditions.push(format!("{}::tx.amount_gte", self.id));
-                matched = false;
-            }
-        }
-
-        matched
     }
-}
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Policy {
-    pub rules: Vec<PolicyRule>,
-    pub x402: X402PolicyConfig,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct X402PolicyConfig {
-    pub allowed_resource_origins: Vec<String>,
-    pub allowed_networks: Vec<String>,
-    pub allowed_assets: Vec<String>,
-    pub allowed_pay_to: Vec<String>,
-    pub max_amount: u128,
-    pub pinned_facilitators: Vec<String>,
-}
-
-impl Default for Policy {
-    fn default() -> Self {
-        Self {
-            rules: vec![
-                PolicyRule::new(
-                    "deny_blocked_recipient",
-                    "eth_sendTransaction",
-                    PolicyRuleAction::Deny,
-                )
-                .with_to_equals("0x000000000000000000000000000000000000dEaD"),
-                PolicyRule::new(
-                    "escalate_high_value_transfer",
-                    "eth_sendTransaction",
-                    PolicyRuleAction::Escalate,
-                )
-                .with_amount_gte(1_001),
-                PolicyRule::new(
-                    "auto_approve_low_value_transfer",
-                    "eth_sendTransaction",
-                    PolicyRuleAction::AutoApprove,
-                )
-                .with_amount_lte(1_000),
-            ],
-            x402: X402PolicyConfig {
-                allowed_resource_origins: vec!["https://api.example.com".to_string()],
-                allowed_networks: vec!["eip155:8453".to_string(), "eip155:84532".to_string()],
-                allowed_assets: vec!["0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48".to_string()],
-                allowed_pay_to: vec!["0x1111111111111111111111111111111111111111".to_string()],
-                max_amount: 10_000,
-                pinned_facilitators: vec!["https://facilitator.example".to_string()],
-            },
-        }
-    }
-}
-
-impl Policy {
-    pub fn evaluate(&self, intent: &RequestIntent) -> PolicyExplain {
-        let mut matched_rules = Vec::new();
-        let mut failed_conditions = Vec::new();
-
-        let mut first_deny_rule: Option<String> = None;
-        let mut first_escalate_rule: Option<String> = None;
-        let mut first_auto_approve_rule: Option<String> = None;
-
-        for rule in self
-            .rules
-            .iter()
-            .filter(|rule| rule.method == intent.method)
-        {
-            if rule.matches(intent, &mut failed_conditions) {
-                matched_rules.push(rule.id.clone());
-
-                match rule.action {
-                    PolicyRuleAction::Deny if first_deny_rule.is_none() => {
-                        first_deny_rule = Some(rule.id.clone())
-                    }
-                    PolicyRuleAction::Escalate if first_escalate_rule.is_none() => {
-                        first_escalate_rule = Some(rule.id.clone())
-                    }
-                    PolicyRuleAction::AutoApprove if first_auto_approve_rule.is_none() => {
-                        first_auto_approve_rule = Some(rule.id.clone())
-                    }
-                    _ => {}
-                }
-            }
-        }
-
-        if let Some(rule_id) = first_deny_rule {
-            return PolicyExplain {
-                decision: PolicyDecision::Deny,
-                matched_rules,
-                failed_conditions,
-                reason_code: ReasonCode::policy_rule_deny(&rule_id),
-            };
-        }
-
-        if let Some(rule_id) = first_escalate_rule {
-            return PolicyExplain {
-                decision: PolicyDecision::Escalate,
-                matched_rules,
-                failed_conditions,
-                reason_code: ReasonCode::policy_rule_escalate(&rule_id),
-            };
-        }
-
-        if let Some(rule_id) = first_auto_approve_rule {
-            return PolicyExplain {
-                decision: PolicyDecision::AutoApprove,
-                matched_rules,
-                failed_conditions,
-                reason_code: ReasonCode::policy_rule_allow(&rule_id),
-            };
-        }
-
-        PolicyExplain {
-            decision: PolicyDecision::Deny,
+    if saw_escalating_allow {
+        return PolicyExplain {
+            decision: PolicyDecision::Escalate,
             matched_rules,
             failed_conditions,
-            reason_code: ReasonCode::POLICY_DEFAULT_DENY.to_string(),
-        }
+            reason_code: "policy_escalate::allow_requires_approval".to_string(),
+            evaluated_policies,
+        };
     }
 
-    pub fn evaluate_x402(&self, method: &str, context: &X402PolicyContext) -> PolicyExplain {
-        if method != "x402_payment" {
-            return PolicyExplain {
-                decision: PolicyDecision::Deny,
-                matched_rules: vec![],
-                failed_conditions: vec!["x402::method_scope".to_string()],
-                reason_code: ReasonCode::POLICY_DEFAULT_DENY.to_string(),
-            };
-        }
-
-        let resource_origin_allowed = self.x402.allowed_resource_origins.iter().any(|origin| {
-            context
-                .resource_origin
-                .to_ascii_lowercase()
-                .starts_with(&origin.to_ascii_lowercase())
-        });
-        if !resource_origin_allowed {
-            return PolicyExplain {
-                decision: PolicyDecision::Deny,
-                matched_rules: vec![],
-                failed_conditions: vec!["x402::resource_origin".to_string()],
-                reason_code: ReasonCode::X402_POLICY_RESOURCE_ORIGIN_DENY.to_string(),
-            };
-        }
-
-        if !self
-            .x402
-            .allowed_networks
-            .iter()
-            .any(|network| network.eq_ignore_ascii_case(&context.network))
-        {
-            return PolicyExplain {
-                decision: PolicyDecision::Deny,
-                matched_rules: vec![],
-                failed_conditions: vec!["x402::network".to_string()],
-                reason_code: ReasonCode::X402_POLICY_NETWORK_DENY.to_string(),
-            };
-        }
-
-        if !self
-            .x402
-            .allowed_assets
-            .iter()
-            .any(|asset| asset.eq_ignore_ascii_case(&context.asset))
-        {
-            return PolicyExplain {
-                decision: PolicyDecision::Deny,
-                matched_rules: vec![],
-                failed_conditions: vec!["x402::asset".to_string()],
-                reason_code: ReasonCode::X402_POLICY_ASSET_DENY.to_string(),
-            };
-        }
-
-        if !self
-            .x402
-            .allowed_pay_to
-            .iter()
-            .any(|pay_to| pay_to.eq_ignore_ascii_case(&context.pay_to))
-        {
-            return PolicyExplain {
-                decision: PolicyDecision::Deny,
-                matched_rules: vec![],
-                failed_conditions: vec!["x402::pay_to".to_string()],
-                reason_code: ReasonCode::X402_POLICY_PAY_TO_DENY.to_string(),
-            };
-        }
-
-        if context.amount > self.x402.max_amount {
-            return PolicyExplain {
-                decision: PolicyDecision::Deny,
-                matched_rules: vec![],
-                failed_conditions: vec!["x402::amount".to_string()],
-                reason_code: ReasonCode::X402_POLICY_AMOUNT_CAP_EXCEEDED.to_string(),
-            };
-        }
-
-        PolicyExplain {
+    if saw_allow {
+        return PolicyExplain {
             decision: PolicyDecision::AutoApprove,
-            matched_rules: vec!["x402_allow".to_string()],
-            failed_conditions: vec![],
-            reason_code: ReasonCode::X402_POLICY_ALLOW.to_string(),
-        }
+            matched_rules,
+            failed_conditions,
+            reason_code: "policy_allow::matched".to_string(),
+            evaluated_policies,
+        };
     }
 
-    pub fn pinned_facilitators(&self) -> &[String] {
-        &self.x402.pinned_facilitators
+    PolicyExplain {
+        decision: PolicyDecision::Deny,
+        matched_rules,
+        failed_conditions,
+        reason_code: "policy_default_deny".to_string(),
+        evaluated_policies,
+    }
+}
+
+fn condition_matches(
+    cond: &PolicyCondition,
+    ctx: &TxContext,
+    spec: &PolicySpec,
+    failed_conditions: &mut Vec<String>,
+    rule_id: &str,
+) -> bool {
+    let Some(actual) = read_field_value(cond, ctx) else {
+        failed_conditions.push(condition_failure_fragment(rule_id, cond));
+        return false;
+    };
+
+    let matched = match cond.operator {
+        ConditionOperator::Eq => match (&actual, &cond.value) {
+            (FieldValue::Text(actual_value), ConditionValue::Text(expected)) => {
+                actual_value == expected
+            }
+            (FieldValue::Nat(actual_value), ConditionValue::Nat(expected)) => {
+                actual_value == expected
+            }
+            (FieldValue::Text(actual_value), ConditionValue::TextList(expected)) => {
+                expected.iter().any(|value| value == actual_value)
+            }
+            (FieldValue::Text(actual_value), ConditionValue::ConditionSetRef(set_id)) => {
+                resolve_condition_set(spec, set_id)
+                    .iter()
+                    .any(|value| value == actual_value)
+            }
+            _ => false,
+        },
+        ConditionOperator::In => match (&actual, &cond.value) {
+            (FieldValue::Text(actual_value), ConditionValue::TextList(expected)) => {
+                expected.iter().any(|value| value == actual_value)
+            }
+            (FieldValue::Text(actual_value), ConditionValue::ConditionSetRef(set_id)) => {
+                resolve_condition_set(spec, set_id)
+                    .iter()
+                    .any(|value| value == actual_value)
+            }
+            (FieldValue::Text(actual_value), ConditionValue::Text(expected)) => {
+                actual_value == expected
+            }
+            (FieldValue::Nat(actual_value), ConditionValue::Nat(expected)) => {
+                actual_value == expected
+            }
+            _ => false,
+        },
+        ConditionOperator::NotIn => match (&actual, &cond.value) {
+            (FieldValue::Text(actual_value), ConditionValue::TextList(expected)) => {
+                expected.iter().all(|value| value != actual_value)
+            }
+            (FieldValue::Text(actual_value), ConditionValue::ConditionSetRef(set_id)) => {
+                resolve_condition_set(spec, set_id)
+                    .iter()
+                    .all(|value| value != actual_value)
+            }
+            (FieldValue::Text(actual_value), ConditionValue::Text(expected)) => {
+                actual_value != expected
+            }
+            (FieldValue::Nat(actual_value), ConditionValue::Nat(expected)) => {
+                actual_value != expected
+            }
+            _ => false,
+        },
+        ConditionOperator::Lte => match (&actual, &cond.value) {
+            (FieldValue::Nat(actual_value), ConditionValue::Nat(expected)) => {
+                actual_value <= expected
+            }
+            _ => false,
+        },
+        ConditionOperator::Gte => match (&actual, &cond.value) {
+            (FieldValue::Nat(actual_value), ConditionValue::Nat(expected)) => {
+                actual_value >= expected
+            }
+            _ => false,
+        },
+    };
+
+    if !matched {
+        failed_conditions.push(condition_failure_fragment(rule_id, cond));
     }
 
-    pub fn x402_allowed_networks(&self) -> &[String] {
-        &self.x402.allowed_networks
+    matched
+}
+
+fn condition_failure_fragment(rule_id: &str, cond: &PolicyCondition) -> String {
+    format!(
+        "{rule_id}::{}.{}::{}",
+        cond.field_source.as_reason_fragment(),
+        cond.field,
+        cond.operator.as_reason_fragment()
+    )
+}
+
+fn resolve_condition_set<'a>(spec: &'a PolicySpec, set_id: &str) -> &'a [String] {
+    spec.condition_sets
+        .iter()
+        .find(|set| set.id == set_id)
+        .map(|set| set.values.as_slice())
+        .unwrap_or(&[])
+}
+
+fn read_field_value(cond: &PolicyCondition, ctx: &TxContext) -> Option<FieldValue> {
+    match cond.field_source {
+        FieldSource::Tx => match cond.field.as_str() {
+            "method" => Some(FieldValue::Text(ctx.method.clone())),
+            "chain_id" => Some(FieldValue::Nat(ctx.chain_id as u128)),
+            "to" => ctx.to.clone().map(FieldValue::Text),
+            "token" => ctx.token.clone().map(FieldValue::Text),
+            "amount" => ctx.amount.map(FieldValue::Nat),
+            "selector" => ctx.selector.clone().map(FieldValue::Text),
+            _ => None,
+        },
+        _ => None,
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Policy, PolicyDecision, PolicyRule, PolicyRuleAction, X402PolicyContext};
-    use crate::domain::audit::ReasonCode;
-    use crate::domain::request::RequestIntent;
+    use super::{
+        evaluate_policy_specs, ChainType, ConditionOperator, ConditionSet, ConditionValue,
+        FieldSource, PolicyAction, PolicyCondition, PolicyDecision, PolicyLifecycleStatus,
+        PolicyRule, PolicySpec,
+    };
+    use crate::domain::execution::TxContext;
 
-    fn intent(method: &str, to: &str, amount: u128) -> RequestIntent {
-        RequestIntent {
+    fn tx_context(method: &str, amount: u128) -> TxContext {
+        TxContext {
             method: method.to_string(),
-            to: to.to_string(),
-            amount,
+            chain_id: 8453,
+            to: Some("0x1111111111111111111111111111111111111111".to_string()),
+            token: None,
+            amount: Some(amount),
+            selector: None,
+        }
+    }
+
+    fn allow_rule(rule_id: &str, require_approval: bool, amount_lte: u128) -> PolicyRule {
+        PolicyRule {
+            id: rule_id.to_string(),
+            method: "eth_sendTransaction".to_string(),
+            action: PolicyAction::Allow,
+            require_approval,
+            conditions: vec![PolicyCondition {
+                field_source: FieldSource::Tx,
+                field: "amount".to_string(),
+                operator: ConditionOperator::Lte,
+                value: ConditionValue::Nat(amount_lte),
+            }],
+        }
+    }
+
+    fn deny_rule(rule_id: &str, amount_gte: u128) -> PolicyRule {
+        PolicyRule {
+            id: rule_id.to_string(),
+            method: "eth_sendTransaction".to_string(),
+            action: PolicyAction::Deny,
+            require_approval: false,
+            conditions: vec![PolicyCondition {
+                field_source: FieldSource::Tx,
+                field: "amount".to_string(),
+                operator: ConditionOperator::Gte,
+                value: ConditionValue::Nat(amount_gte),
+            }],
         }
     }
 
     #[test]
-    fn matching_deny_overrides_matching_allow() {
-        let policy = Policy {
-            rules: vec![
-                PolicyRule::new(
-                    "allow_rule",
-                    "eth_sendTransaction",
-                    PolicyRuleAction::AutoApprove,
-                ),
-                PolicyRule::new("deny_rule", "eth_sendTransaction", PolicyRuleAction::Deny),
-            ],
-            ..Policy::default()
+    fn deny_precedence_wins_over_allow() {
+        let policy_allow = PolicySpec {
+            rules: vec![allow_rule("allow_low", false, 1_000)],
+            condition_sets: vec![],
+            aggregations: vec![],
+        };
+        let policy_deny = PolicySpec {
+            rules: vec![deny_rule("deny_large", 500)],
+            condition_sets: vec![],
+            aggregations: vec![],
         };
 
-        let explain = policy.evaluate(&intent(
+        let explain = evaluate_policy_specs(
             "eth_sendTransaction",
-            "0x1111111111111111111111111111111111111111",
-            10,
-        ));
+            &[
+                ("policy-a".to_string(), &policy_allow),
+                ("policy-b".to_string(), &policy_deny),
+            ],
+            &tx_context("eth_sendTransaction", 800),
+        );
 
         assert_eq!(explain.decision, PolicyDecision::Deny);
+        assert_eq!(explain.reason_code, "policy_deny::policy-b::deny_large");
         assert_eq!(
-            explain.reason_code,
-            ReasonCode::policy_rule_deny("deny_rule")
+            explain.matched_rules,
+            vec![
+                "policy-a::allow_low".to_string(),
+                "policy-b::deny_large".to_string()
+            ]
         );
     }
 
     #[test]
-    fn no_matching_rule_returns_default_deny() {
-        let policy = Policy {
-            rules: vec![PolicyRule::new(
-                "allow_high",
-                "eth_sendTransaction",
-                PolicyRuleAction::AutoApprove,
-            )
-            .with_amount_gte(100)],
-            ..Policy::default()
+    fn default_deny_when_no_rule_matches() {
+        let spec = PolicySpec {
+            rules: vec![allow_rule("allow_low", false, 10)],
+            condition_sets: vec![],
+            aggregations: vec![],
         };
 
-        let explain = policy.evaluate(&intent(
+        let explain = evaluate_policy_specs(
             "eth_sendTransaction",
-            "0x1111111111111111111111111111111111111111",
-            50,
-        ));
+            &[("policy-a".to_string(), &spec)],
+            &tx_context("eth_sendTransaction", 100),
+        );
 
         assert_eq!(explain.decision, PolicyDecision::Deny);
-        assert_eq!(explain.reason_code, ReasonCode::POLICY_DEFAULT_DENY);
+        assert_eq!(explain.reason_code, "policy_default_deny");
+        assert_eq!(
+            explain.failed_conditions,
+            vec!["allow_low::tx.amount::lte".to_string()]
+        );
     }
 
     #[test]
-    fn method_mismatch_ignores_rule() {
-        let policy = Policy {
-            rules: vec![PolicyRule::new(
-                "allow_call",
-                "eth_call",
-                PolicyRuleAction::AutoApprove,
-            )],
-            ..Policy::default()
+    fn escalating_allow_outcomes_escalate() {
+        let spec = PolicySpec {
+            rules: vec![allow_rule("allow_with_approval", true, 10_000)],
+            condition_sets: vec![],
+            aggregations: vec![],
         };
 
-        let explain = policy.evaluate(&intent(
+        let explain = evaluate_policy_specs(
             "eth_sendTransaction",
-            "0x1111111111111111111111111111111111111111",
-            1,
-        ));
-
-        assert_eq!(explain.decision, PolicyDecision::Deny);
-        assert_eq!(explain.reason_code, ReasonCode::POLICY_DEFAULT_DENY);
-        assert!(explain.matched_rules.is_empty());
-    }
-
-    #[test]
-    fn explain_payload_returns_deterministic_reason_code() {
-        let policy = Policy {
-            rules: vec![
-                PolicyRule::new(
-                    "auto_small",
-                    "eth_sendTransaction",
-                    PolicyRuleAction::AutoApprove,
-                )
-                .with_amount_lte(100),
-                PolicyRule::new(
-                    "escalate_large",
-                    "eth_sendTransaction",
-                    PolicyRuleAction::Escalate,
-                )
-                .with_amount_gte(101),
-            ],
-            ..Policy::default()
-        };
-
-        let explain = policy.evaluate(&intent(
-            "eth_sendTransaction",
-            "0x1111111111111111111111111111111111111111",
-            150,
-        ));
+            &[("policy-a".to_string(), &spec)],
+            &tx_context("eth_sendTransaction", 999),
+        );
 
         assert_eq!(explain.decision, PolicyDecision::Escalate);
         assert_eq!(
             explain.reason_code,
-            ReasonCode::policy_rule_escalate("escalate_large")
+            "policy_escalate::allow_requires_approval"
         );
-        assert_eq!(explain.matched_rules, vec!["escalate_large"]);
-    }
-
-    fn x402_context(
-        resource_origin: &str,
-        network: &str,
-        asset: &str,
-        pay_to: &str,
-        amount: u128,
-    ) -> X402PolicyContext {
-        X402PolicyContext {
-            resource_origin: resource_origin.to_string(),
-            network: network.to_string(),
-            asset: asset.to_string(),
-            pay_to: pay_to.to_string(),
-            amount,
-        }
     }
 
     #[test]
-    fn x402_policy_context_checks_are_fail_closed() {
-        let policy = Policy::default();
+    fn failed_conditions_are_deterministic() {
+        let spec = PolicySpec {
+            rules: vec![PolicyRule {
+                id: "allow_known_to".to_string(),
+                method: "eth_sendTransaction".to_string(),
+                action: PolicyAction::Allow,
+                require_approval: false,
+                conditions: vec![PolicyCondition {
+                    field_source: FieldSource::Tx,
+                    field: "to".to_string(),
+                    operator: ConditionOperator::In,
+                    value: ConditionValue::ConditionSetRef("trusted".to_string()),
+                }],
+            }],
+            condition_sets: vec![ConditionSet {
+                id: "trusted".to_string(),
+                values: vec!["0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string()],
+            }],
+            aggregations: vec![],
+        };
 
-        let deny_origin = policy.evaluate_x402(
-            "x402_payment",
-            &x402_context(
-                "https://evil.example",
-                "eip155:8453",
-                "0xA0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
-                "0x1111111111111111111111111111111111111111",
-                100,
-            ),
+        let explain = evaluate_policy_specs(
+            "eth_sendTransaction",
+            &[("policy-a".to_string(), &spec)],
+            &tx_context("eth_sendTransaction", 1),
         );
-        assert_eq!(deny_origin.decision, PolicyDecision::Deny);
+
+        assert_eq!(explain.decision, PolicyDecision::Deny);
         assert_eq!(
-            deny_origin.reason_code,
-            ReasonCode::X402_POLICY_RESOURCE_ORIGIN_DENY
+            explain.failed_conditions,
+            vec!["allow_known_to::tx.to::in".to_string()]
         );
-
-        let deny_network = policy.evaluate_x402(
-            "x402_payment",
-            &x402_context(
-                "https://api.example.com",
-                "eip155:1",
-                "0xA0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
-                "0x1111111111111111111111111111111111111111",
-                100,
-            ),
-        );
-        assert_eq!(deny_network.decision, PolicyDecision::Deny);
-        assert_eq!(
-            deny_network.reason_code,
-            ReasonCode::X402_POLICY_NETWORK_DENY
-        );
-
-        let deny_asset = policy.evaluate_x402(
-            "x402_payment",
-            &x402_context(
-                "https://api.example.com",
-                "eip155:8453",
-                "0x0000000000000000000000000000000000000000",
-                "0x1111111111111111111111111111111111111111",
-                100,
-            ),
-        );
-        assert_eq!(deny_asset.decision, PolicyDecision::Deny);
-        assert_eq!(deny_asset.reason_code, ReasonCode::X402_POLICY_ASSET_DENY);
-
-        let deny_pay_to = policy.evaluate_x402(
-            "x402_payment",
-            &x402_context(
-                "https://api.example.com",
-                "eip155:8453",
-                "0xA0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
-                "0x9999999999999999999999999999999999999999",
-                100,
-            ),
-        );
-        assert_eq!(deny_pay_to.decision, PolicyDecision::Deny);
-        assert_eq!(deny_pay_to.reason_code, ReasonCode::X402_POLICY_PAY_TO_DENY);
-
-        let deny_amount = policy.evaluate_x402(
-            "x402_payment",
-            &x402_context(
-                "https://api.example.com",
-                "eip155:8453",
-                "0xA0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
-                "0x1111111111111111111111111111111111111111",
-                50_000,
-            ),
-        );
-        assert_eq!(deny_amount.decision, PolicyDecision::Deny);
-        assert_eq!(
-            deny_amount.reason_code,
-            ReasonCode::X402_POLICY_AMOUNT_CAP_EXCEEDED
-        );
-
-        let allowed = policy.evaluate_x402(
-            "x402_payment",
-            &x402_context(
-                "https://api.example.com",
-                "eip155:8453",
-                "0xA0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
-                "0x1111111111111111111111111111111111111111",
-                250,
-            ),
-        );
-        assert_eq!(allowed.decision, PolicyDecision::AutoApprove);
-        assert_eq!(allowed.reason_code, ReasonCode::X402_POLICY_ALLOW);
+        assert_eq!(explain.evaluated_policies, vec!["policy-a".to_string()]);
     }
 
     #[test]
-    fn x402_policy_method_scope_default_deny_and_deny_precedence() {
-        let policy = Policy::default();
-        let context = x402_context(
-            "https://evil.example",
-            "eip155:8453",
-            "0xA0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
-            "0x1111111111111111111111111111111111111111",
-            100,
-        );
-
-        let non_x402 = policy.evaluate_x402("eth_sendTransaction", &context);
-        assert_eq!(non_x402.decision, PolicyDecision::Deny);
-        assert_eq!(non_x402.reason_code, ReasonCode::POLICY_DEFAULT_DENY);
-
-        let x402 = policy.evaluate_x402("x402_payment", &context);
-        assert_eq!(x402.decision, PolicyDecision::Deny);
+    fn lifecycle_enum_stays_stable() {
         assert_eq!(
-            x402.reason_code,
-            ReasonCode::X402_POLICY_RESOURCE_ORIGIN_DENY
+            format!("{:?}", PolicyLifecycleStatus::Active),
+            "Active".to_string()
         );
+        assert_eq!(format!("{:?}", ChainType::Evm), "Evm".to_string());
     }
 }

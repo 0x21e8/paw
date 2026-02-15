@@ -41,6 +41,8 @@ impl ReasonCode {
     pub const PREFLIGHT_UNSUPPORTED_METHOD: &'static str = "preflight_unsupported_method";
     pub const PREFLIGHT_INVALID_TO: &'static str = "preflight_invalid_to";
     pub const PREFLIGHT_INVALID_AMOUNT: &'static str = "preflight_invalid_amount";
+    pub const PREFLIGHT_INVALID_CALLDATA: &'static str = "preflight_invalid_calldata";
+    pub const SIGNING_FAILED: &'static str = "signing_failed";
     pub const SIGNED_PAYLOAD_ISSUED: &'static str = "signed_payload_issued";
     pub const TX_HASH_RECORDED: &'static str = "tx_hash_recorded";
     pub const TX_HASH_ALREADY_RECORDED: &'static str = "tx_hash_already_recorded";
@@ -72,6 +74,27 @@ impl ReasonCode {
     pub const X402_FACILITATOR_ERROR: &'static str = "x402_facilitator_error";
     pub const X402_PROTECTED_RESOURCE_ERROR: &'static str = "x402_protected_resource_error";
     pub const X402_RESULT_REPLAY: &'static str = "x402_result_replay";
+    pub const X402_NONCE_REPLAY: &'static str = "x402_nonce_replay";
+    pub const X402_TIMEOUT_EXCEEDED: &'static str = "x402_timeout_exceeded";
+    pub const CONTROLLER_REQUEST_TERMINALIZED: &'static str = "controller_request_terminalized";
+    pub const UNAUTHORIZED_CONTROLLER: &'static str = "unauthorized_controller";
+    pub const AGENT_NOT_FOUND: &'static str = "agent_not_found";
+    pub const AGENT_ALREADY_EXISTS_FOR_PRINCIPAL: &'static str =
+        "agent_already_exists_for_principal";
+    pub const AGENT_NOT_ACTIVE: &'static str = "agent_not_active";
+    pub const INVITE_NOT_FOUND: &'static str = "invite_not_found";
+    pub const INVITE_SECRET_GENERATION_FAILED: &'static str = "invite_secret_generation_failed";
+    pub const INVITE_SECRET_MISMATCH: &'static str = "invite_secret_mismatch";
+    pub const INVITE_PRINCIPAL_MISMATCH: &'static str = "invite_principal_mismatch";
+    pub const INVITE_EXPIRED: &'static str = "invite_expired";
+    pub const INVITE_REVOKED: &'static str = "invite_revoked";
+    pub const INVITE_ALREADY_CLAIMED: &'static str = "invite_already_claimed";
+    pub const POLICY_CHANGE_NOT_FOUND: &'static str = "policy_change_not_found";
+    pub const POLICY_CHANGE_NOT_PENDING: &'static str = "policy_change_not_pending";
+    pub const POLICY_CHANGE_SUBMITTED: &'static str = "policy_change_submitted";
+    pub const POLICY_CHANGE_APPROVED: &'static str = "policy_change_approved";
+    pub const POLICY_CHANGE_REJECTED: &'static str = "policy_change_rejected";
+    pub const POLICY_CHANGE_STALE_BASE_VERSION: &'static str = "policy_change_stale_base_version";
 
     pub fn policy_rule_deny(rule_id: &str) -> String {
         format!("policy_rule_deny::{rule_id}")
@@ -87,6 +110,34 @@ impl ReasonCode {
 
     pub fn x402_missing_required_field(field: &str) -> String {
         format!("x402_missing_required_field::{field}")
+    }
+
+    pub fn policy_not_found(policy_id: &str) -> String {
+        format!("policy_not_found::{policy_id}")
+    }
+
+    pub fn policy_binding_not_found(agent_id: &str) -> String {
+        format!("policy_binding_not_found::{agent_id}")
+    }
+
+    pub fn policy_binding_chain_mismatch(policy_id: &str) -> String {
+        format!("policy_binding_chain_mismatch::{policy_id}")
+    }
+
+    pub fn policy_inactive(policy_id: &str) -> String {
+        format!("policy_inactive::{policy_id}")
+    }
+
+    pub fn policy_already_inactive(policy_id: &str) -> String {
+        format!("policy_already_inactive::{policy_id}")
+    }
+
+    pub fn policy_already_active(policy_id: &str) -> String {
+        format!("policy_already_active::{policy_id}")
+    }
+
+    pub fn x402_field_too_large(field: &str) -> String {
+        format!("x402_field_too_large::{field}")
     }
 
     pub fn invalid_transition(from: &RequestStatus, to: &RequestStatus) -> String {

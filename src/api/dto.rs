@@ -1,11 +1,16 @@
 use candid::{CandidType, Principal};
 use serde::{Deserialize, Serialize};
 
-use crate::domain::approval::ApprovalDecision;
+use crate::domain::agent::{AgentInviteView, AgentRecord};
 use crate::domain::audit::AuditEvent;
 use crate::domain::execution::TxFinalityStatus;
-use crate::domain::policy::{PolicyDecision, PolicyExplain};
+use crate::domain::policy::{
+    AgentPolicyBinding, ChainType, PolicyChangeRequestRecord, PolicyChangeStatus, PolicyDecision,
+    PolicyExplain, PolicyHead, PolicyLifecycleStatus, PolicySpec, PolicyVersionRecord,
+};
 use crate::domain::request::{AgentWalletRequest, RequestIntent, RequestStatus};
+
+pub use crate::domain::agent::{AgentStatus, InviteStatus};
 
 #[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct InitArgs {
@@ -14,7 +19,6 @@ pub struct InitArgs {
 
 #[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct SubmitAgentWalletRequestInput {
-    pub chain: String,
     pub intent: RequestIntent,
     pub explanation: String,
     pub dedup_key: Option<String>,
@@ -55,6 +59,62 @@ pub struct ListPendingApprovalsResponse {
 }
 
 #[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct CreatePolicyInput {
+    pub owner_id: Principal,
+    pub chain_type: ChainType,
+    pub spec: PolicySpec,
+}
+
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct CreatePolicyResponse {
+    pub head: PolicyHead,
+    pub version: PolicyVersionRecord,
+}
+
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct SubmitPolicyChangeInput {
+    pub policy_id: String,
+    pub base_version: u64,
+    pub proposed_spec: PolicySpec,
+    pub explanation: String,
+}
+
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct SubmitPolicyChangeResponse {
+    pub change_request: PolicyChangeRequestRecord,
+}
+
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct ListPolicyChangeRequestsResponse {
+    pub items: Vec<PolicyChangeRequestRecord>,
+    pub total: u64,
+}
+
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct SetAgentPolicyBindingInput {
+    pub agent_id: String,
+    pub policy_ids: Vec<String>,
+}
+
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct SimulatePolicyDecisionInput {
+    pub policy_ids: Vec<String>,
+    pub method: String,
+    pub intent: RequestIntent,
+}
+
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct UpdatePolicyLifecycleInput {
+    pub policy_id: String,
+}
+
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct ListPoliciesResponse {
+    pub items: Vec<PolicyHead>,
+    pub total: u64,
+}
+
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct ApiError {
     pub reason_code: String,
     pub message: String,
@@ -72,12 +132,6 @@ impl ApiError {
 pub type ApiResult<T> = Result<T, ApiError>;
 
 #[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-pub struct SubmitRequestApprovalInput {
-    pub request_id: String,
-    pub decision: ApprovalDecision,
-}
-
-#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct SubmitTxHashCallbackInput {
     pub request_id: String,
     pub tx_hash: String,
@@ -88,6 +142,12 @@ pub struct SubmitTxFinalityCallbackInput {
     pub request_id: String,
     pub status: TxFinalityStatus,
     pub block_number: Option<u64>,
+    pub reason: Option<String>,
+}
+
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct ControllerCancelRequestInput {
+    pub request_id: String,
     pub reason: Option<String>,
 }
 
@@ -141,4 +201,97 @@ pub struct SubmitX402PaymentResultInput {
     pub failure_source: Option<X402PaymentFailureSource>,
     pub failure_detail: Option<String>,
     pub submission_id: String,
+}
+
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct CreateAgentInput {
+    pub principal: Principal,
+    pub label: String,
+    pub metadata: Option<String>,
+    pub policy_binding: Option<String>,
+}
+
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct CreateAgentResponse {
+    pub agent: AgentRecord,
+}
+
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct CreateAgentInviteInput {
+    pub expected_principal: Option<Principal>,
+    pub label: Option<String>,
+    pub metadata: Option<String>,
+    pub policy_binding: Option<String>,
+    pub expires_at_ns: u64,
+}
+
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct CreateAgentInviteResponse {
+    pub invite_id: String,
+    pub invite_secret: String,
+    pub status: InviteStatus,
+    pub expires_at_ns: u64,
+}
+
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct ClaimAgentInviteInput {
+    pub invite_id: String,
+    pub invite_secret: String,
+    pub label_override: Option<String>,
+}
+
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct ClaimAgentInviteResponse {
+    pub agent: AgentRecord,
+    pub invite_status: InviteStatus,
+}
+
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct GetAgentResponse {
+    pub agent: AgentRecord,
+}
+
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct ListAgentsResponse {
+    pub items: Vec<AgentRecord>,
+    pub total: u64,
+}
+
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct GetInviteResponse {
+    pub invite: AgentInviteView,
+}
+
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct ListInvitesResponse {
+    pub items: Vec<AgentInviteView>,
+    pub total: u64,
+}
+
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct GetPolicyVersionResponse {
+    pub version: PolicyVersionRecord,
+}
+
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct GetPolicyBindingResponse {
+    pub binding: AgentPolicyBinding,
+}
+
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct ListPolicyVersionsResponse {
+    pub items: Vec<PolicyVersionRecord>,
+    pub total: u64,
+}
+
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct ListPoliciesByStatusInput {
+    pub status: Option<PolicyLifecycleStatus>,
+    pub pagination: Option<PaginationInput>,
+}
+
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct ListPolicyChangeInput {
+    pub status: Option<PolicyChangeStatus>,
+    pub pagination: Option<PaginationInput>,
 }

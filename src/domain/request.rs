@@ -53,10 +53,64 @@ impl RequestStatus {
 }
 
 #[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub enum EvmIntent {
+    Transfer {
+        token: Option<String>,
+        to: String,
+        amount: String,
+    },
+    Approve {
+        token: String,
+        spender: String,
+        amount: String,
+    },
+    ContractCall {
+        to: String,
+        calldata: String,
+        value: Option<String>,
+    },
+}
+
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct RequestIntent {
     pub method: String,
-    pub to: String,
-    pub amount: u128,
+    pub chain_id: u64,
+    pub evm: EvmIntent,
+}
+
+impl RequestIntent {
+    pub fn chain_ref(&self) -> String {
+        format!("eip155:{}", self.chain_id)
+    }
+
+    pub fn target_for_canonical_payload(&self) -> Option<&str> {
+        match &self.evm {
+            EvmIntent::Transfer { to, .. } => Some(to),
+            EvmIntent::Approve { spender, .. } => Some(spender),
+            EvmIntent::ContractCall { to, .. } => Some(to),
+        }
+    }
+
+    pub fn amount_for_hold(&self) -> Option<u128> {
+        match &self.evm {
+            EvmIntent::Transfer { amount, .. } => amount.parse::<u128>().ok(),
+            EvmIntent::Approve { amount, .. } => amount.parse::<u128>().ok(),
+            EvmIntent::ContractCall { value, .. } => value
+                .as_ref()
+                .and_then(|raw| raw.parse::<u128>().ok())
+                .or(Some(0)),
+        }
+    }
+
+    pub fn amount_for_canonical_payload(&self) -> String {
+        match &self.evm {
+            EvmIntent::Transfer { amount, .. } => amount.clone(),
+            EvmIntent::Approve { amount, .. } => amount.clone(),
+            EvmIntent::ContractCall { value, .. } => {
+                value.clone().unwrap_or_else(|| "0".to_string())
+            }
+        }
+    }
 }
 
 #[derive(
@@ -75,6 +129,8 @@ pub struct X402PaymentContext {
     pub asset: String,
     pub pay_to: String,
     pub amount: u128,
+    #[serde(default)]
+    pub max_timeout_seconds: u64,
     pub facilitator_url: String,
     #[serde(default)]
     pub retry_artifacts: X402RetryArtifacts,
@@ -84,7 +140,6 @@ pub struct X402PaymentContext {
 pub struct AgentWalletRequest {
     pub id: String,
     pub agent_principal: Principal,
-    pub chain: String,
     pub intent: RequestIntent,
     pub explanation: String,
     pub dedup_key: Option<String>,
@@ -145,6 +200,9 @@ pub fn is_valid_transition(from: &RequestStatus, to: &RequestStatus) -> bool {
             | (RequestStatus::PendingApproval, RequestStatus::Rejected)
             | (RequestStatus::Approved, RequestStatus::Processing)
             | (RequestStatus::Approved, RequestStatus::SignedPaymentPayload)
+            | (RequestStatus::Created, RequestStatus::Cancelled)
+            | (RequestStatus::PendingApproval, RequestStatus::Cancelled)
+            | (RequestStatus::Approved, RequestStatus::Cancelled)
             | (RequestStatus::Processing, RequestStatus::Confirmed)
             | (RequestStatus::Processing, RequestStatus::Failed)
             | (RequestStatus::Processing, RequestStatus::Cancelled)
@@ -153,12 +211,20 @@ pub fn is_valid_transition(from: &RequestStatus, to: &RequestStatus) -> bool {
                 RequestStatus::SubmittedWithPaymentHeader
             )
             | (
+                RequestStatus::SignedPaymentPayload,
+                RequestStatus::Cancelled
+            )
+            | (
                 RequestStatus::SubmittedWithPaymentHeader,
                 RequestStatus::PaidAndDelivered
             )
             | (
                 RequestStatus::SubmittedWithPaymentHeader,
                 RequestStatus::PaymentFailed
+            )
+            | (
+                RequestStatus::SubmittedWithPaymentHeader,
+                RequestStatus::Cancelled
             )
             | (RequestStatus::Approved, RequestStatus::Failed)
     )
@@ -170,17 +236,20 @@ mod tests {
 
     use crate::domain::policy::{PolicyDecision, PolicyExplain};
 
-    use super::{is_valid_transition, AgentWalletRequest, RequestIntent, RequestStatus};
+    use super::{is_valid_transition, AgentWalletRequest, EvmIntent, RequestIntent, RequestStatus};
 
     fn sample_request(status: RequestStatus) -> AgentWalletRequest {
         AgentWalletRequest {
             id: "req-00000000000000000001".to_string(),
             agent_principal: Principal::anonymous(),
-            chain: "evm:8453".to_string(),
             intent: RequestIntent {
                 method: "eth_sendTransaction".to_string(),
-                to: "0x1111111111111111111111111111111111111111".to_string(),
-                amount: 10,
+                chain_id: 8453,
+                evm: EvmIntent::Transfer {
+                    token: None,
+                    to: "0x1111111111111111111111111111111111111111".to_string(),
+                    amount: "10".to_string(),
+                },
             },
             explanation: "test".to_string(),
             dedup_key: None,
@@ -190,7 +259,8 @@ mod tests {
                 decision: PolicyDecision::AutoApprove,
                 matched_rules: vec!["allow".to_string()],
                 failed_conditions: vec![],
-                reason_code: "policy_rule_allow::allow".to_string(),
+                reason_code: "policy_allow::matched".to_string(),
+                evaluated_policies: vec!["pol-1".to_string()],
             },
             signed_payload: None,
             tx_hash: None,
@@ -209,9 +279,12 @@ mod tests {
             (RequestStatus::Created, RequestStatus::Approved),
             (RequestStatus::Created, RequestStatus::PendingApproval),
             (RequestStatus::Created, RequestStatus::Rejected),
+            (RequestStatus::Created, RequestStatus::Cancelled),
             (RequestStatus::PendingApproval, RequestStatus::Approved),
             (RequestStatus::PendingApproval, RequestStatus::Rejected),
+            (RequestStatus::PendingApproval, RequestStatus::Cancelled),
             (RequestStatus::Approved, RequestStatus::Failed),
+            (RequestStatus::Approved, RequestStatus::Cancelled),
             (RequestStatus::Approved, RequestStatus::Processing),
             (RequestStatus::Processing, RequestStatus::Confirmed),
             (RequestStatus::Processing, RequestStatus::Failed),
@@ -222,12 +295,20 @@ mod tests {
                 RequestStatus::SubmittedWithPaymentHeader,
             ),
             (
+                RequestStatus::SignedPaymentPayload,
+                RequestStatus::Cancelled,
+            ),
+            (
                 RequestStatus::SubmittedWithPaymentHeader,
                 RequestStatus::PaidAndDelivered,
             ),
             (
                 RequestStatus::SubmittedWithPaymentHeader,
                 RequestStatus::PaymentFailed,
+            ),
+            (
+                RequestStatus::SubmittedWithPaymentHeader,
+                RequestStatus::Cancelled,
             ),
         ];
 
@@ -236,44 +317,42 @@ mod tests {
             let mut request = sample_request(from);
             request
                 .transition_to(to.clone(), 2)
-                .expect("transition should be valid");
+                .expect("valid transition should pass");
             assert_eq!(request.status, to);
             assert_eq!(request.updated_at_ns, 2);
         }
     }
 
     #[test]
-    fn illegal_transitions_fail_with_invalid_transition_reason() {
-        let mut request = sample_request(RequestStatus::Created);
+    fn invalid_transition_returns_reason_code() {
+        let mut request = sample_request(RequestStatus::Rejected);
         let err = request
-            .transition_to(RequestStatus::Failed, 2)
-            .expect_err("transition should fail");
+            .transition_to(RequestStatus::Approved, 2)
+            .expect_err("terminal request cannot be re-opened");
 
-        assert_eq!(err.reason_code, "invalid_transition::created_failed");
+        assert_eq!(err.reason_code, "invalid_transition::rejected_approved");
+        assert_eq!(request.status, RequestStatus::Rejected);
+        assert_eq!(request.updated_at_ns, 1);
     }
 
     #[test]
-    fn terminal_statuses_cannot_transition_further() {
-        for terminal_status in [
-            RequestStatus::Rejected,
-            RequestStatus::Failed,
-            RequestStatus::Confirmed,
-            RequestStatus::Cancelled,
-            RequestStatus::PaidAndDelivered,
-            RequestStatus::PaymentFailed,
-        ] {
-            let mut request = sample_request(terminal_status.clone());
-            let err = request
-                .transition_to(RequestStatus::Approved, 2)
-                .expect_err("terminal transitions must fail");
+    fn intent_helpers_are_deterministic() {
+        let intent = RequestIntent {
+            method: "eth_sendTransaction".to_string(),
+            chain_id: 8453,
+            evm: EvmIntent::ContractCall {
+                to: "0x1111111111111111111111111111111111111111".to_string(),
+                calldata: "0xa9059cbb00000000".to_string(),
+                value: None,
+            },
+        };
 
-            assert_eq!(
-                err.reason_code,
-                format!(
-                    "invalid_transition::{}_approved",
-                    terminal_status.as_reason_fragment()
-                )
-            );
-        }
+        assert_eq!(intent.chain_ref(), "eip155:8453");
+        assert_eq!(
+            intent.target_for_canonical_payload(),
+            Some("0x1111111111111111111111111111111111111111")
+        );
+        assert_eq!(intent.amount_for_hold(), Some(0));
+        assert_eq!(intent.amount_for_canonical_payload(), "0".to_string());
     }
 }

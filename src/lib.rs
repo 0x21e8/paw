@@ -1,31 +1,61 @@
 use candid::Principal;
 
 use crate::api::dto::{
-    ApiError, ApiResult, BuildX402PaymentHeaderInput, BuildX402PaymentHeaderResponse,
-    GetRequestResponse, InitArgs, ListPendingApprovalsResponse, PaginationInput,
-    PendingApprovalItem, SubmitAgentWalletRequestInput, SubmitAgentWalletRequestResponse,
-    SubmitTxFinalityCallbackInput, SubmitTxHashCallbackInput, SubmitX402PaymentRequestInput,
-    SubmitX402PaymentResultInput, X402PaymentFailureSource, X402PaymentResult,
+    AgentStatus, ApiError, ApiResult, BuildX402PaymentHeaderInput, BuildX402PaymentHeaderResponse,
+    ClaimAgentInviteInput, ClaimAgentInviteResponse, ControllerCancelRequestInput,
+    CreateAgentInput, CreateAgentInviteInput, CreateAgentInviteResponse, CreateAgentResponse,
+    CreatePolicyInput, CreatePolicyResponse, GetAgentResponse, GetInviteResponse,
+    GetRequestResponse, InitArgs, ListAgentsResponse, ListInvitesResponse,
+    ListPendingApprovalsResponse, ListPoliciesResponse, ListPolicyChangeRequestsResponse,
+    ListPolicyVersionsResponse, PaginationInput, PendingApprovalItem, SetAgentPolicyBindingInput,
+    SimulatePolicyDecisionInput, SubmitAgentWalletRequestInput, SubmitAgentWalletRequestResponse,
+    SubmitPolicyChangeInput, SubmitPolicyChangeResponse, SubmitTxFinalityCallbackInput,
+    SubmitTxHashCallbackInput, SubmitX402PaymentRequestInput, SubmitX402PaymentResultInput,
+    UpdatePolicyLifecycleInput, X402PaymentFailureSource, X402PaymentResult,
+};
+use crate::domain::agent::{
+    build_invite_secret, hash_invite_secret, verify_invite_secret, AgentInvite, AgentRecord,
+    InviteStatus,
 };
 use crate::domain::approval::ApprovalDecision;
 use crate::domain::audit::{AuditEvent, AuditEventType, ReasonCode};
 use crate::domain::execution::{
-    build_signed_payload, is_valid_tx_hash, validate_preflight, GetSignedPayloadResponse,
+    build_signed_payload_canonical_payload, extract_tx_context, hash_message_sha256, hex_encode,
+    is_valid_tx_hash, validate_preflight, GetSignedPayloadResponse, SignedPayload,
     TxFinalityStatus,
 };
-use crate::domain::policy::{PolicyDecision, X402PolicyContext};
+use crate::domain::policy::{
+    evaluate_policy_specs, AgentPolicyBinding, ChainType, PolicyChangeRequestRecord,
+    PolicyChangeStatus, PolicyDecision, PolicyExplain, PolicyHead, PolicyLifecycleStatus,
+    PolicyVersionRecord, SpendWindowAggregate,
+};
 use crate::domain::request::{
-    AgentWalletRequest, RequestIntent, RequestStatus, X402PaymentContext, X402RetryArtifacts,
+    AgentWalletRequest, EvmIntent, RequestIntent, RequestStatus, X402PaymentContext,
+    X402RetryArtifacts,
 };
 use crate::domain::x402::{
-    build_payment_header, parse_payment_required, select_exact_route, validate_facilitator_support,
-    X402AcceptedRoute, X402Capability,
+    build_payment_canonical_payload, build_payment_header, parse_payment_required,
+    select_exact_route, validate_facilitator_support, X402AcceptedRoute, X402Capability,
+};
+use crate::service::guards::{
+    ensure_active_agent, ensure_active_agent_with_audit, ensure_controller, ensure_policy_owner,
+    facilitator_urls_match, validate_x402_field_size,
 };
 use crate::state::store;
 
 pub mod api;
 pub mod domain;
+pub mod service;
 pub mod state;
+
+#[cfg(not(test))]
+const ECDSA_KEY_NAME_CANDIDATES: [&str; 3] = ["key_1", "test_key_1", "dfx_test_key"];
+
+const MAX_X402_PAYMENT_REQUIRED_HEADER_BYTES: usize = 16 * 1024;
+const MAX_X402_PAYMENT_HEADER_BYTES: usize = 2 * 1024;
+const MAX_X402_PAYMENT_RESPONSE_BYTES: usize = 16 * 1024;
+const MAX_X402_FAILURE_DETAIL_BYTES: usize = 2 * 1024;
+const MAX_X402_NONCE_BYTES: usize = 512;
 
 #[ic_cdk::init]
 fn init(args: InitArgs) {
@@ -53,8 +83,8 @@ fn submit_request_approval(
 }
 
 #[ic_cdk::update]
-fn get_signed_payload(request_id: String) -> ApiResult<GetSignedPayloadResponse> {
-    get_signed_payload_internal(ic_cdk::api::msg_caller(), ic_cdk::api::time(), request_id)
+async fn get_signed_payload(request_id: String) -> ApiResult<GetSignedPayloadResponse> {
+    get_signed_payload_internal(ic_cdk::api::msg_caller(), ic_cdk::api::time(), request_id).await
 }
 
 #[ic_cdk::update]
@@ -75,15 +105,147 @@ fn submit_x402_payment_request(
 }
 
 #[ic_cdk::update]
-fn build_x402_payment_header(
+async fn build_x402_payment_header(
     input: BuildX402PaymentHeaderInput,
 ) -> ApiResult<BuildX402PaymentHeaderResponse> {
-    build_x402_payment_header_internal(ic_cdk::api::msg_caller(), ic_cdk::api::time(), input)
+    build_x402_payment_header_internal(ic_cdk::api::msg_caller(), ic_cdk::api::time(), input).await
 }
 
 #[ic_cdk::update]
 fn submit_x402_payment_result(input: SubmitX402PaymentResultInput) -> ApiResult<RequestStatus> {
     submit_x402_payment_result_internal(ic_cdk::api::msg_caller(), ic_cdk::api::time(), input)
+}
+
+#[ic_cdk::update]
+fn create_agent(input: CreateAgentInput) -> ApiResult<CreateAgentResponse> {
+    create_agent_internal(
+        ic_cdk::api::msg_caller(),
+        ic_cdk::api::time(),
+        is_caller_controller(ic_cdk::api::msg_caller()),
+        input,
+    )
+}
+
+#[ic_cdk::update]
+async fn create_agent_invite(
+    input: CreateAgentInviteInput,
+) -> ApiResult<CreateAgentInviteResponse> {
+    let caller = ic_cdk::api::msg_caller();
+    let timestamp_ns = ic_cdk::api::time();
+
+    if !is_caller_controller(caller) {
+        return Err(ApiError::new(
+            ReasonCode::UNAUTHORIZED_CONTROLLER,
+            "caller is not a canister controller",
+        ));
+    }
+
+    let random_seed = ic_cdk::management_canister::raw_rand()
+        .await
+        .map_err(|error| {
+            ApiError::new(
+                ReasonCode::INVITE_SECRET_GENERATION_FAILED,
+                format!("failed to generate invite secret: {error:?}"),
+            )
+        })?;
+
+    create_agent_invite_internal(caller, timestamp_ns, true, input, random_seed)
+}
+
+#[ic_cdk::update]
+fn claim_agent_invite(input: ClaimAgentInviteInput) -> ApiResult<ClaimAgentInviteResponse> {
+    claim_agent_invite_internal(ic_cdk::api::msg_caller(), ic_cdk::api::time(), input)
+}
+
+#[ic_cdk::update]
+fn revoke_agent_invite(invite_id: String) -> ApiResult<InviteStatus> {
+    revoke_agent_invite_internal(
+        ic_cdk::api::msg_caller(),
+        ic_cdk::api::time(),
+        is_caller_controller(ic_cdk::api::msg_caller()),
+        invite_id,
+    )
+}
+
+#[ic_cdk::update]
+fn suspend_agent(agent_id: String) -> ApiResult<AgentStatus> {
+    update_agent_status_internal(
+        ic_cdk::api::msg_caller(),
+        ic_cdk::api::time(),
+        is_caller_controller(ic_cdk::api::msg_caller()),
+        agent_id,
+        AgentStatus::Suspended,
+    )
+}
+
+#[ic_cdk::update]
+fn activate_agent(agent_id: String) -> ApiResult<AgentStatus> {
+    update_agent_status_internal(
+        ic_cdk::api::msg_caller(),
+        ic_cdk::api::time(),
+        is_caller_controller(ic_cdk::api::msg_caller()),
+        agent_id,
+        AgentStatus::Active,
+    )
+}
+
+#[ic_cdk::update]
+fn revoke_agent(agent_id: String) -> ApiResult<AgentStatus> {
+    update_agent_status_internal(
+        ic_cdk::api::msg_caller(),
+        ic_cdk::api::time(),
+        is_caller_controller(ic_cdk::api::msg_caller()),
+        agent_id,
+        AgentStatus::Revoked,
+    )
+}
+
+#[ic_cdk::update]
+fn controller_cancel_request(input: ControllerCancelRequestInput) -> ApiResult<RequestStatus> {
+    controller_cancel_request_internal(
+        ic_cdk::api::msg_caller(),
+        ic_cdk::api::time(),
+        is_caller_controller(ic_cdk::api::msg_caller()),
+        input,
+    )
+}
+
+#[ic_cdk::update]
+fn create_policy(input: CreatePolicyInput) -> ApiResult<CreatePolicyResponse> {
+    create_policy_internal(
+        ic_cdk::api::msg_caller(),
+        ic_cdk::api::time(),
+        is_caller_controller(ic_cdk::api::msg_caller()),
+        input,
+    )
+}
+
+#[ic_cdk::update]
+fn submit_policy_change(input: SubmitPolicyChangeInput) -> ApiResult<SubmitPolicyChangeResponse> {
+    submit_policy_change_internal(ic_cdk::api::msg_caller(), ic_cdk::api::time(), input)
+}
+
+#[ic_cdk::update]
+fn approve_policy_change(
+    change_id: String,
+    decision: ApprovalDecision,
+) -> ApiResult<PolicyChangeRequestRecord> {
+    approve_policy_change_internal(
+        ic_cdk::api::msg_caller(),
+        ic_cdk::api::time(),
+        change_id,
+        decision,
+    )
+}
+
+#[ic_cdk::update]
+fn set_agent_policy_binding(input: SetAgentPolicyBindingInput) -> ApiResult<AgentPolicyBinding> {
+    set_agent_policy_binding_internal(
+        ic_cdk::api::msg_caller(),
+        ic_cdk::api::time(),
+        is_caller_controller(ic_cdk::api::msg_caller()),
+        input,
+    )
 }
 
 #[ic_cdk::query]
@@ -96,13 +258,96 @@ fn list_pending_approvals(pagination: Option<PaginationInput>) -> ListPendingApp
     list_pending_approvals_internal(pagination)
 }
 
+#[ic_cdk::query]
+fn get_agent_policy_binding(agent_id: String) -> ApiResult<AgentPolicyBinding> {
+    get_agent_policy_binding_internal(agent_id)
+}
+
+#[ic_cdk::query]
+fn get_policy(policy_id: String) -> ApiResult<PolicyHead> {
+    get_policy_internal(policy_id)
+}
+
+#[ic_cdk::query]
+fn get_policy_version(policy_id: String, version: Option<u64>) -> ApiResult<PolicyVersionRecord> {
+    get_policy_version_internal(policy_id, version)
+}
+
+#[ic_cdk::update]
+fn deactivate_policy(input: UpdatePolicyLifecycleInput) -> ApiResult<PolicyHead> {
+    deactivate_policy_internal(ic_cdk::api::msg_caller(), ic_cdk::api::time(), input)
+}
+
+#[ic_cdk::update]
+fn activate_policy(input: UpdatePolicyLifecycleInput) -> ApiResult<PolicyHead> {
+    activate_policy_internal(ic_cdk::api::msg_caller(), ic_cdk::api::time(), input)
+}
+
+#[ic_cdk::query]
+fn list_policies(
+    status: Option<PolicyLifecycleStatus>,
+    pagination: Option<PaginationInput>,
+) -> ListPoliciesResponse {
+    list_policies_internal(status, pagination)
+}
+
+#[ic_cdk::query]
+fn list_policy_change_requests(
+    status: Option<PolicyChangeStatus>,
+    pagination: Option<PaginationInput>,
+) -> ListPolicyChangeRequestsResponse {
+    list_policy_change_requests_internal(status, pagination)
+}
+
+#[ic_cdk::query]
+fn list_policy_versions(
+    policy_id: String,
+    pagination: Option<PaginationInput>,
+) -> ListPolicyVersionsResponse {
+    list_policy_versions_internal(policy_id, pagination)
+}
+
+#[ic_cdk::query]
+fn simulate_policy_decision(input: SimulatePolicyDecisionInput) -> ApiResult<PolicyExplain> {
+    simulate_policy_decision_internal(input)
+}
+
+#[ic_cdk::query]
+fn get_agent(agent_id: String) -> ApiResult<GetAgentResponse> {
+    get_agent_internal(agent_id)
+}
+
+#[ic_cdk::query]
+fn get_agent_by_principal(principal: Principal) -> ApiResult<GetAgentResponse> {
+    get_agent_by_principal_internal(principal)
+}
+
+#[ic_cdk::query]
+fn list_agents(
+    status: Option<AgentStatus>,
+    pagination: Option<PaginationInput>,
+) -> ListAgentsResponse {
+    list_agents_internal(status, pagination)
+}
+
+#[ic_cdk::query]
+fn get_invite(invite_id: String) -> ApiResult<GetInviteResponse> {
+    get_invite_internal(ic_cdk::api::time(), invite_id)
+}
+
+#[ic_cdk::query]
+fn list_pending_invites(pagination: Option<PaginationInput>) -> ListInvitesResponse {
+    list_pending_invites_internal(ic_cdk::api::time(), pagination)
+}
+
 pub(crate) fn submit_agent_wallet_request_internal(
     caller: Principal,
     timestamp_ns: u64,
     input: SubmitAgentWalletRequestInput,
 ) -> ApiResult<SubmitAgentWalletRequestResponse> {
+    ensure_active_agent(caller)?;
+
     let SubmitAgentWalletRequestInput {
-        chain,
         intent,
         explanation,
         dedup_key,
@@ -110,7 +355,7 @@ pub(crate) fn submit_agent_wallet_request_internal(
 
     if let Some(dedup_key_value) = dedup_key.as_ref() {
         if let Some(existing_request_id) =
-            store::find_request_by_dedup_key(&caller, dedup_key_value)
+            store::find_request_by_dedup_key(&caller, dedup_key_value, timestamp_ns)
         {
             if let Some(existing_request) = store::get_request(&existing_request_id) {
                 store::append_audit_event(AuditEvent {
@@ -131,14 +376,59 @@ pub(crate) fn submit_agent_wallet_request_internal(
         }
     }
 
+    let agent = store::get_agent_by_principal(&caller).ok_or_else(|| {
+        ApiError::new(
+            ReasonCode::AGENT_NOT_FOUND,
+            format!("agent not found for caller {caller}"),
+        )
+    })?;
+    let binding = store::get_agent_policy_binding(&agent.agent_id).ok_or_else(|| {
+        ApiError::new(
+            ReasonCode::policy_binding_not_found(&agent.agent_id),
+            format!("policy binding not found for agent {}", agent.agent_id),
+        )
+    })?;
+    if binding.policy_ids.is_empty() {
+        return Err(ApiError::new(
+            "empty_policy_binding",
+            "policy_ids cannot be empty",
+        ));
+    }
+
+    let tx_ctx = extract_tx_context(&intent)
+        .map_err(|error| ApiError::new(error.reason_code, error.message))?;
+    let loaded_specs = store::load_active_policy_specs(&binding.policy_ids, ChainType::Evm)
+        .map_err(|error| match error {
+            store::LoadActivePolicyError::NotFound(policy_id) => ApiError::new(
+                ReasonCode::policy_not_found(&policy_id),
+                format!("policy {policy_id} not found"),
+            ),
+            store::LoadActivePolicyError::Inactive(policy_id) => ApiError::new(
+                ReasonCode::policy_inactive(&policy_id),
+                format!("policy {policy_id} is inactive"),
+            ),
+            store::LoadActivePolicyError::ChainMismatch(policy_id) => ApiError::new(
+                ReasonCode::policy_binding_chain_mismatch(&policy_id),
+                format!("policy {policy_id} chain type mismatch"),
+            ),
+            store::LoadActivePolicyError::VersionMissing(policy_id) => ApiError::new(
+                ReasonCode::policy_not_found(&policy_id),
+                format!("policy {policy_id} active version missing"),
+            ),
+        })?;
+
+    let specs = loaded_specs
+        .iter()
+        .map(|(policy_id, spec)| (policy_id.clone(), spec))
+        .collect::<Vec<_>>();
+
     let request_id = store::next_request_id();
-    let policy_explain = store::current_policy().evaluate(&intent);
+    let policy_explain = evaluate_policy_specs(&intent.method, &specs, &tx_ctx);
     let policy_decision = policy_explain.decision.clone();
 
     let request = AgentWalletRequest {
         id: request_id.clone(),
         agent_principal: caller,
-        chain,
         intent,
         explanation,
         dedup_key: dedup_key.clone(),
@@ -157,7 +447,7 @@ pub(crate) fn submit_agent_wallet_request_internal(
 
     store::insert_request(request);
     if let Some(dedup_key_value) = dedup_key {
-        store::insert_dedup_key(&caller, &dedup_key_value, &request_id);
+        store::insert_dedup_key(&caller, &dedup_key_value, &request_id, timestamp_ns);
     }
     store::append_audit_event(AuditEvent {
         request_id: request_id.clone(),
@@ -196,6 +486,8 @@ pub(crate) fn submit_x402_payment_request_internal(
     timestamp_ns: u64,
     input: SubmitX402PaymentRequestInput,
 ) -> ApiResult<SubmitAgentWalletRequestResponse> {
+    ensure_active_agent(caller)?;
+
     let SubmitX402PaymentRequestInput {
         resource_origin,
         payment_required_header,
@@ -204,9 +496,15 @@ pub(crate) fn submit_x402_payment_request_internal(
         dedup_key,
     } = input;
 
+    validate_x402_field_size(
+        "payment_required_header",
+        &payment_required_header,
+        MAX_X402_PAYMENT_REQUIRED_HEADER_BYTES,
+    )?;
+
     if let Some(dedup_key_value) = dedup_key.as_ref() {
         if let Some(existing_request_id) =
-            store::find_request_by_dedup_key(&caller, dedup_key_value)
+            store::find_request_by_dedup_key(&caller, dedup_key_value, timestamp_ns)
         {
             if let Some(existing_request) = store::get_request(&existing_request_id) {
                 store::append_audit_event(AuditEvent {
@@ -227,33 +525,80 @@ pub(crate) fn submit_x402_payment_request_internal(
         }
     }
 
-    let policy = store::current_policy();
     let requirement = parse_payment_required(&payment_required_header)
         .map_err(|error| ApiError::new(error.reason_code, error.message))?;
-    let selected_route = select_exact_route(&requirement, policy.x402_allowed_networks())
+    let allowed_networks = requirement
+        .accepts
+        .iter()
+        .filter(|route| route.scheme.eq_ignore_ascii_case("exact"))
+        .map(|route| route.network.clone())
+        .collect::<Vec<_>>();
+    let selected_route = select_exact_route(&requirement, &allowed_networks)
         .map_err(|error| ApiError::new(error.reason_code, error.message))?;
 
-    let x402_policy_context = X402PolicyContext {
-        resource_origin: resource_origin.clone(),
-        network: selected_route.network.clone(),
-        asset: selected_route.asset.clone(),
-        pay_to: selected_route.pay_to.clone(),
-        amount: selected_route.amount,
+    let chain_id = parse_chain_id_from_eip155_network(&selected_route.network)?;
+    let intent = RequestIntent {
+        method: "eth_sendTransaction".to_string(),
+        chain_id,
+        evm: EvmIntent::Transfer {
+            token: Some(selected_route.asset.clone()),
+            to: selected_route.pay_to.clone(),
+            amount: selected_route.amount.to_string(),
+        },
     };
 
-    let policy_explain = policy.evaluate_x402("x402_payment", &x402_policy_context);
+    let agent = store::get_agent_by_principal(&caller).ok_or_else(|| {
+        ApiError::new(
+            ReasonCode::AGENT_NOT_FOUND,
+            format!("agent not found for caller {caller}"),
+        )
+    })?;
+    let binding = store::get_agent_policy_binding(&agent.agent_id).ok_or_else(|| {
+        ApiError::new(
+            ReasonCode::policy_binding_not_found(&agent.agent_id),
+            format!("policy binding not found for agent {}", agent.agent_id),
+        )
+    })?;
+    if binding.policy_ids.is_empty() {
+        return Err(ApiError::new(
+            "empty_policy_binding",
+            "policy_ids cannot be empty",
+        ));
+    }
+
+    let tx_ctx = extract_tx_context(&intent)
+        .map_err(|error| ApiError::new(error.reason_code, error.message))?;
+    let loaded_specs = store::load_active_policy_specs(&binding.policy_ids, ChainType::Evm)
+        .map_err(|error| match error {
+            store::LoadActivePolicyError::NotFound(policy_id) => ApiError::new(
+                ReasonCode::policy_not_found(&policy_id),
+                format!("policy {policy_id} not found"),
+            ),
+            store::LoadActivePolicyError::Inactive(policy_id) => ApiError::new(
+                ReasonCode::policy_inactive(&policy_id),
+                format!("policy {policy_id} is inactive"),
+            ),
+            store::LoadActivePolicyError::ChainMismatch(policy_id) => ApiError::new(
+                ReasonCode::policy_binding_chain_mismatch(&policy_id),
+                format!("policy {policy_id} chain type mismatch"),
+            ),
+            store::LoadActivePolicyError::VersionMissing(policy_id) => ApiError::new(
+                ReasonCode::policy_not_found(&policy_id),
+                format!("policy {policy_id} active version missing"),
+            ),
+        })?;
+    let specs = loaded_specs
+        .iter()
+        .map(|(policy_id, spec)| (policy_id.clone(), spec))
+        .collect::<Vec<_>>();
+    let policy_explain = evaluate_policy_specs(&intent.method, &specs, &tx_ctx);
     let policy_decision = policy_explain.decision.clone();
 
     let request_id = store::next_request_id();
     let request = AgentWalletRequest {
         id: request_id.clone(),
         agent_principal: caller,
-        chain: selected_route.network.clone(),
-        intent: RequestIntent {
-            method: "x402_payment".to_string(),
-            to: selected_route.pay_to.clone(),
-            amount: selected_route.amount,
-        },
+        intent,
         explanation,
         dedup_key: dedup_key.clone(),
         status: RequestStatus::Created,
@@ -270,6 +615,7 @@ pub(crate) fn submit_x402_payment_request_internal(
             asset: selected_route.asset,
             pay_to: selected_route.pay_to,
             amount: selected_route.amount,
+            max_timeout_seconds: selected_route.max_timeout_seconds,
             facilitator_url,
             retry_artifacts: X402RetryArtifacts {
                 payment_required_header: Some(payment_required_header),
@@ -283,7 +629,7 @@ pub(crate) fn submit_x402_payment_request_internal(
 
     store::insert_request(request);
     if let Some(dedup_key_value) = dedup_key {
-        store::insert_dedup_key(&caller, &dedup_key_value, &request_id);
+        store::insert_dedup_key(&caller, &dedup_key_value, &request_id, timestamp_ns);
     }
     store::append_audit_event(AuditEvent {
         request_id: request_id.clone(),
@@ -317,7 +663,7 @@ pub(crate) fn submit_x402_payment_request_internal(
     })
 }
 
-pub(crate) fn build_x402_payment_header_internal(
+pub(crate) async fn build_x402_payment_header_internal(
     caller: Principal,
     timestamp_ns: u64,
     input: BuildX402PaymentHeaderInput,
@@ -345,6 +691,8 @@ pub(crate) fn build_x402_payment_header_internal(
             "caller is not authorized to build x402 header",
         ));
     }
+
+    ensure_active_agent_with_audit(caller, &input.request_id, &request.status, timestamp_ns)?;
 
     let Some(mut x402_context) = request.x402_payment.clone() else {
         return Err(ApiError::new(
@@ -378,18 +726,41 @@ pub(crate) fn build_x402_payment_header_internal(
         ));
     }
 
+    if x402_context.max_timeout_seconds > 0 {
+        let timeout_ns = x402_context
+            .max_timeout_seconds
+            .saturating_mul(1_000_000_000);
+        let deadline_ns = request.created_at_ns.saturating_add(timeout_ns);
+        if timestamp_ns > deadline_ns {
+            return Err(ApiError::new(
+                ReasonCode::X402_TIMEOUT_EXCEEDED,
+                format!(
+                    "x402 payment header build exceeded maxTimeoutSeconds={}",
+                    x402_context.max_timeout_seconds
+                ),
+            ));
+        }
+    }
+
+    validate_x402_field_size("nonce", &input.nonce, MAX_X402_NONCE_BYTES)?;
+    if store::has_x402_nonce(caller, &input.nonce, timestamp_ns) {
+        return Err(ApiError::new(
+            ReasonCode::X402_NONCE_REPLAY,
+            "x402 nonce has already been used",
+        ));
+    }
+
     let selected_route = X402AcceptedRoute {
         scheme: "exact".to_string(),
         network: x402_context.network.clone(),
         amount: x402_context.amount,
         asset: x402_context.asset.clone(),
         pay_to: x402_context.pay_to.clone(),
-        max_timeout_seconds: 0,
+        max_timeout_seconds: x402_context.max_timeout_seconds,
         extra: None,
     };
 
-    let policy = store::current_policy();
-    let supported_capabilities = input
+    let trusted_capabilities = input
         .supported_capabilities
         .iter()
         .map(|capability| X402Capability {
@@ -397,26 +768,41 @@ pub(crate) fn build_x402_payment_header_internal(
             network: capability.network.clone(),
         })
         .collect::<Vec<_>>();
+    let pinned_facilitators = vec![x402_context.facilitator_url.clone()];
 
     validate_facilitator_support(
         &input.facilitator_url,
-        policy.pinned_facilitators(),
-        &supported_capabilities,
+        &pinned_facilitators,
+        &trusted_capabilities,
         &selected_route,
     )
     .map_err(|error| ApiError::new(error.reason_code, error.message))?;
 
-    if !input
-        .facilitator_url
-        .eq_ignore_ascii_case(&x402_context.facilitator_url)
-    {
+    if !facilitator_urls_match(&input.facilitator_url, &x402_context.facilitator_url) {
         return Err(ApiError::new(
             ReasonCode::X402_UNPINNED_FACILITATOR,
             "facilitator URL mismatch for request",
         ));
     }
 
-    let payment_header = build_payment_header(&input.request_id, &selected_route, &input.nonce);
+    let canonical_payload =
+        build_payment_canonical_payload(&input.request_id, &selected_route, &input.nonce);
+    let message_hash = hash_message_sha256(&canonical_payload);
+    let signature_hex = sign_message_hash_for_agent(caller, &message_hash).await?;
+    let payment_header = build_payment_header(signature_hex.trim_start_matches("0x"));
+    validate_x402_field_size(
+        "payment_header",
+        &payment_header,
+        MAX_X402_PAYMENT_HEADER_BYTES,
+    )?;
+    store::record_x402_nonce(caller, &input.nonce, &input.request_id, timestamp_ns).map_err(
+        |_| {
+            ApiError::new(
+                ReasonCode::X402_NONCE_REPLAY,
+                "x402 nonce has already been used",
+            )
+        },
+    )?;
     x402_context.retry_artifacts.payment_header = Some(payment_header.clone());
     request.x402_payment = Some(x402_context);
     request.updated_at_ns = timestamp_ns;
@@ -442,6 +828,21 @@ pub(crate) fn submit_x402_payment_result_internal(
     timestamp_ns: u64,
     input: SubmitX402PaymentResultInput,
 ) -> ApiResult<RequestStatus> {
+    if let Some(payment_response) = input.payment_response.as_ref() {
+        validate_x402_field_size(
+            "payment_response",
+            payment_response,
+            MAX_X402_PAYMENT_RESPONSE_BYTES,
+        )?;
+    }
+    if let Some(failure_detail) = input.failure_detail.as_ref() {
+        validate_x402_field_size(
+            "failure_detail",
+            failure_detail,
+            MAX_X402_FAILURE_DETAIL_BYTES,
+        )?;
+    }
+
     let Some(request) = store::get_request(&input.request_id) else {
         return Err(ApiError::new(
             ReasonCode::REQUEST_NOT_FOUND,
@@ -466,6 +867,8 @@ pub(crate) fn submit_x402_payment_result_internal(
         ));
     }
 
+    ensure_active_agent_with_audit(caller, &input.request_id, &request.status, timestamp_ns)?;
+
     if request.x402_payment.is_none() {
         return Err(ApiError::new(
             ReasonCode::invalid_transition(
@@ -476,7 +879,12 @@ pub(crate) fn submit_x402_payment_result_internal(
         ));
     }
 
-    if store::record_x402_result_submission(&input.submission_id, &input.request_id).is_err() {
+    if store::has_x402_result_submission(
+        caller,
+        &input.request_id,
+        &input.submission_id,
+        timestamp_ns,
+    ) {
         store::append_audit_event(AuditEvent {
             request_id: input.request_id.clone(),
             event_type: AuditEventType::ReplayRejected,
@@ -504,6 +912,19 @@ pub(crate) fn submit_x402_payment_result_internal(
             "request is not ready for x402 result finalization",
         ));
     }
+
+    store::record_x402_result_submission(
+        caller,
+        &input.request_id,
+        &input.submission_id,
+        timestamp_ns,
+    )
+    .map_err(|_| {
+        ApiError::new(
+            ReasonCode::X402_RESULT_REPLAY,
+            "x402 result submission id already used",
+        )
+    })?;
 
     if request.status == RequestStatus::SignedPaymentPayload {
         transition_request(
@@ -606,7 +1027,37 @@ pub(crate) fn submit_request_approval_internal(
     )
 }
 
-pub(crate) fn get_signed_payload_internal(
+pub(crate) fn controller_cancel_request_internal(
+    caller: Principal,
+    timestamp_ns: u64,
+    is_controller: bool,
+    input: ControllerCancelRequestInput,
+) -> ApiResult<RequestStatus> {
+    ensure_controller(caller, is_controller)?;
+
+    let status = transition_request(
+        &input.request_id,
+        RequestStatus::Cancelled,
+        caller,
+        timestamp_ns,
+        ReasonCode::CONTROLLER_REQUEST_TERMINALIZED.to_string(),
+    )?;
+
+    if let Some(reason) = input.reason {
+        if let Some(mut request) = store::get_request(&input.request_id) {
+            request.terminal_reason = Some(format!(
+                "{}:{reason}",
+                ReasonCode::CONTROLLER_REQUEST_TERMINALIZED
+            ));
+            request.updated_at_ns = timestamp_ns;
+            store::update_request(request);
+        }
+    }
+
+    Ok(status)
+}
+
+pub(crate) async fn get_signed_payload_internal(
     caller: Principal,
     timestamp_ns: u64,
     request_id: String,
@@ -634,6 +1085,8 @@ pub(crate) fn get_signed_payload_internal(
             "caller is not authorized to get signed payload",
         ));
     }
+
+    ensure_active_agent_with_audit(caller, &request_id, &request.status, timestamp_ns)?;
 
     if request.status == RequestStatus::Processing {
         let Some(signed_payload) = request.signed_payload.clone() else {
@@ -671,7 +1124,13 @@ pub(crate) fn get_signed_payload_internal(
         return Err(ApiError::new(error.reason_code, error.message));
     }
 
-    let signed_payload = build_signed_payload(&request);
+    let canonical_payload = build_signed_payload_canonical_payload(&request);
+    let message_hash = hash_message_sha256(&canonical_payload);
+    let signature_hex = sign_message_hash_for_agent(caller, &message_hash).await?;
+    let signed_payload = SignedPayload {
+        canonical_payload,
+        signature_hex,
+    };
     request.signed_payload = Some(signed_payload.clone());
     request.updated_at_ns = timestamp_ns;
     store::update_request(request);
@@ -720,6 +1179,8 @@ pub(crate) fn submit_tx_hash_callback_internal(
         ));
     }
 
+    ensure_active_agent_with_audit(caller, &input.request_id, &request.status, timestamp_ns)?;
+
     if request.status != RequestStatus::Processing {
         return Err(ApiError::new(
             ReasonCode::invalid_transition(&request.status, &RequestStatus::Processing),
@@ -741,7 +1202,7 @@ pub(crate) fn submit_tx_hash_callback_internal(
         ));
     }
 
-    if store::record_tx_hash(&input.tx_hash, &input.request_id).is_err() {
+    if store::record_tx_hash(&input.tx_hash, &input.request_id, timestamp_ns).is_err() {
         store::append_audit_event(AuditEvent {
             request_id: input.request_id.clone(),
             event_type: AuditEventType::ReplayRejected,
@@ -802,6 +1263,8 @@ pub(crate) fn submit_tx_finality_callback_internal(
             "caller is not authorized to submit callbacks",
         ));
     }
+
+    ensure_active_agent_with_audit(caller, &input.request_id, &request.status, timestamp_ns)?;
 
     if request.tx_hash.is_none() {
         return Err(ApiError::new(
@@ -886,6 +1349,852 @@ pub(crate) fn list_pending_approvals_internal(
     }
 }
 
+pub(crate) fn create_policy_internal(
+    caller: Principal,
+    timestamp_ns: u64,
+    is_controller: bool,
+    input: CreatePolicyInput,
+) -> ApiResult<CreatePolicyResponse> {
+    ensure_controller(caller, is_controller)?;
+
+    let policy_id = store::next_policy_id();
+    let head = PolicyHead {
+        policy_id: policy_id.clone(),
+        owner_id: input.owner_id,
+        chain_type: input.chain_type,
+        status: PolicyLifecycleStatus::Active,
+        active_version: 1,
+        created_at_ns: timestamp_ns,
+        updated_at_ns: timestamp_ns,
+    };
+    let version = PolicyVersionRecord {
+        policy_id,
+        version: 1,
+        spec: input.spec,
+        created_by: caller,
+        created_at_ns: timestamp_ns,
+    };
+
+    store::insert_policy_head(head.clone());
+    store::insert_policy_version(version.clone());
+
+    Ok(CreatePolicyResponse { head, version })
+}
+
+pub(crate) fn submit_policy_change_internal(
+    caller: Principal,
+    timestamp_ns: u64,
+    input: SubmitPolicyChangeInput,
+) -> ApiResult<SubmitPolicyChangeResponse> {
+    let Some(head) = store::get_policy_head(&input.policy_id) else {
+        return Err(ApiError::new(
+            ReasonCode::policy_not_found(&input.policy_id),
+            format!("policy {} not found", input.policy_id),
+        ));
+    };
+    ensure_policy_owner(caller, head.owner_id)?;
+
+    if store::get_policy_version(&input.policy_id, input.base_version).is_none() {
+        return Err(ApiError::new(
+            ReasonCode::policy_not_found(&input.policy_id),
+            format!(
+                "policy {} base version {} not found",
+                input.policy_id, input.base_version
+            ),
+        ));
+    }
+
+    let change_request = PolicyChangeRequestRecord {
+        change_id: store::next_policy_change_id(),
+        policy_id: input.policy_id,
+        base_version: input.base_version,
+        proposed_spec: input.proposed_spec,
+        explanation: input.explanation,
+        proposed_by: caller,
+        status: PolicyChangeStatus::Pending,
+        decided_by: None,
+        created_at_ns: timestamp_ns,
+        decided_at_ns: None,
+    };
+
+    store::insert_policy_change_request(change_request.clone());
+    Ok(SubmitPolicyChangeResponse { change_request })
+}
+
+pub(crate) fn approve_policy_change_internal(
+    caller: Principal,
+    timestamp_ns: u64,
+    change_id: String,
+    decision: ApprovalDecision,
+) -> ApiResult<PolicyChangeRequestRecord> {
+    if !store::is_approver(&caller) {
+        return Err(ApiError::new(
+            ReasonCode::UNAUTHORIZED_APPROVER,
+            "caller is not an approver",
+        ));
+    }
+
+    let Some(mut change_request) = store::get_policy_change_request(&change_id) else {
+        return Err(ApiError::new(
+            ReasonCode::POLICY_CHANGE_NOT_FOUND,
+            format!("policy change {change_id} not found"),
+        ));
+    };
+
+    if change_request.status != PolicyChangeStatus::Pending {
+        return Err(ApiError::new(
+            ReasonCode::POLICY_CHANGE_NOT_PENDING,
+            "policy change is not pending",
+        ));
+    }
+
+    let Some(mut head) = store::get_policy_head(&change_request.policy_id) else {
+        return Err(ApiError::new(
+            ReasonCode::policy_not_found(&change_request.policy_id),
+            format!("policy {} not found", change_request.policy_id),
+        ));
+    };
+
+    if head.active_version != change_request.base_version {
+        return Err(ApiError::new(
+            ReasonCode::POLICY_CHANGE_STALE_BASE_VERSION,
+            format!(
+                "expected base {}, current {}",
+                change_request.base_version, head.active_version
+            ),
+        ));
+    }
+
+    change_request.decided_by = Some(caller);
+    change_request.decided_at_ns = Some(timestamp_ns);
+
+    match decision {
+        ApprovalDecision::Approve => {
+            let next_version = head.active_version.saturating_add(1);
+            store::insert_policy_version(PolicyVersionRecord {
+                policy_id: change_request.policy_id.clone(),
+                version: next_version,
+                spec: change_request.proposed_spec.clone(),
+                created_by: caller,
+                created_at_ns: timestamp_ns,
+            });
+            head.active_version = next_version;
+            head.updated_at_ns = timestamp_ns;
+            store::update_policy_head(head);
+            change_request.status = PolicyChangeStatus::Approved;
+        }
+        ApprovalDecision::Reject => {
+            change_request.status = PolicyChangeStatus::Rejected;
+        }
+    }
+
+    store::update_policy_change_request(change_request.clone());
+    Ok(change_request)
+}
+
+pub(crate) fn set_agent_policy_binding_internal(
+    caller: Principal,
+    timestamp_ns: u64,
+    is_controller: bool,
+    input: SetAgentPolicyBindingInput,
+) -> ApiResult<AgentPolicyBinding> {
+    ensure_controller(caller, is_controller)?;
+    if input.policy_ids.is_empty() {
+        return Err(ApiError::new(
+            "empty_policy_binding",
+            "policy_ids cannot be empty",
+        ));
+    }
+
+    for policy_id in &input.policy_ids {
+        let Some(head) = store::get_policy_head(policy_id) else {
+            return Err(ApiError::new(
+                ReasonCode::policy_not_found(policy_id),
+                format!("policy {policy_id} not found"),
+            ));
+        };
+
+        if head.status != PolicyLifecycleStatus::Active {
+            return Err(ApiError::new(
+                ReasonCode::policy_inactive(policy_id),
+                format!("policy {policy_id} is inactive"),
+            ));
+        }
+
+        if head.chain_type != ChainType::Evm {
+            return Err(ApiError::new(
+                ReasonCode::policy_binding_chain_mismatch(policy_id),
+                format!("policy {policy_id} chain mismatch"),
+            ));
+        }
+    }
+
+    let binding = AgentPolicyBinding {
+        agent_id: input.agent_id,
+        policy_ids: input.policy_ids,
+        updated_at_ns: timestamp_ns,
+    };
+
+    store::set_agent_policy_binding(binding.clone());
+    Ok(binding)
+}
+
+pub(crate) fn get_agent_policy_binding_internal(agent_id: String) -> ApiResult<AgentPolicyBinding> {
+    store::get_agent_policy_binding(&agent_id).ok_or_else(|| {
+        ApiError::new(
+            ReasonCode::policy_binding_not_found(&agent_id),
+            format!("policy binding not found for agent {agent_id}"),
+        )
+    })
+}
+
+pub(crate) fn get_policy_internal(policy_id: String) -> ApiResult<PolicyHead> {
+    store::get_policy_head(&policy_id).ok_or_else(|| {
+        ApiError::new(
+            ReasonCode::policy_not_found(&policy_id),
+            format!("policy {policy_id} not found"),
+        )
+    })
+}
+
+pub(crate) fn get_policy_version_internal(
+    policy_id: String,
+    version: Option<u64>,
+) -> ApiResult<PolicyVersionRecord> {
+    let Some(head) = store::get_policy_head(&policy_id) else {
+        return Err(ApiError::new(
+            ReasonCode::policy_not_found(&policy_id),
+            format!("policy {policy_id} not found"),
+        ));
+    };
+
+    let selected_version = version.unwrap_or(head.active_version);
+    store::get_policy_version(&policy_id, selected_version).ok_or_else(|| {
+        ApiError::new(
+            ReasonCode::policy_not_found(&policy_id),
+            format!("policy {policy_id} version {selected_version} not found"),
+        )
+    })
+}
+
+pub(crate) fn deactivate_policy_internal(
+    caller: Principal,
+    timestamp_ns: u64,
+    input: UpdatePolicyLifecycleInput,
+) -> ApiResult<PolicyHead> {
+    let Some(mut head) = store::get_policy_head(&input.policy_id) else {
+        return Err(ApiError::new(
+            ReasonCode::policy_not_found(&input.policy_id),
+            format!("policy {} not found", input.policy_id),
+        ));
+    };
+    ensure_policy_owner(caller, head.owner_id)?;
+
+    if head.status == PolicyLifecycleStatus::Inactive {
+        return Err(ApiError::new(
+            ReasonCode::policy_already_inactive(&head.policy_id),
+            format!("policy {} is already inactive", head.policy_id),
+        ));
+    }
+
+    head.status = PolicyLifecycleStatus::Inactive;
+    head.updated_at_ns = timestamp_ns;
+    store::update_policy_head(head.clone());
+    Ok(head)
+}
+
+pub(crate) fn activate_policy_internal(
+    caller: Principal,
+    timestamp_ns: u64,
+    input: UpdatePolicyLifecycleInput,
+) -> ApiResult<PolicyHead> {
+    let Some(mut head) = store::get_policy_head(&input.policy_id) else {
+        return Err(ApiError::new(
+            ReasonCode::policy_not_found(&input.policy_id),
+            format!("policy {} not found", input.policy_id),
+        ));
+    };
+    ensure_policy_owner(caller, head.owner_id)?;
+
+    if head.status == PolicyLifecycleStatus::Active {
+        return Err(ApiError::new(
+            ReasonCode::policy_already_active(&head.policy_id),
+            format!("policy {} is already active", head.policy_id),
+        ));
+    }
+
+    head.status = PolicyLifecycleStatus::Active;
+    head.updated_at_ns = timestamp_ns;
+    store::update_policy_head(head.clone());
+    Ok(head)
+}
+
+pub(crate) fn list_policies_internal(
+    status: Option<PolicyLifecycleStatus>,
+    pagination: Option<PaginationInput>,
+) -> ListPoliciesResponse {
+    let all_matching = store::list_policy_heads()
+        .into_iter()
+        .filter(|policy| {
+            status
+                .as_ref()
+                .map(|expected| policy.status == *expected)
+                .unwrap_or(true)
+        })
+        .collect::<Vec<_>>();
+
+    let offset = pagination
+        .as_ref()
+        .and_then(|input| input.offset)
+        .unwrap_or_default() as usize;
+    let limit = pagination
+        .as_ref()
+        .and_then(|input| input.limit)
+        .unwrap_or(50) as usize;
+
+    let items = all_matching
+        .iter()
+        .skip(offset)
+        .take(limit)
+        .cloned()
+        .collect::<Vec<_>>();
+
+    ListPoliciesResponse {
+        items,
+        total: all_matching.len() as u64,
+    }
+}
+
+pub(crate) fn list_policy_change_requests_internal(
+    status: Option<PolicyChangeStatus>,
+    pagination: Option<PaginationInput>,
+) -> ListPolicyChangeRequestsResponse {
+    let all_matching = store::list_policy_change_requests()
+        .into_iter()
+        .filter(|change| {
+            status
+                .as_ref()
+                .map(|expected| change.status == *expected)
+                .unwrap_or(true)
+        })
+        .collect::<Vec<_>>();
+
+    let offset = pagination
+        .as_ref()
+        .and_then(|input| input.offset)
+        .unwrap_or_default() as usize;
+    let limit = pagination
+        .as_ref()
+        .and_then(|input| input.limit)
+        .unwrap_or(50) as usize;
+
+    let items = all_matching
+        .iter()
+        .skip(offset)
+        .take(limit)
+        .cloned()
+        .collect::<Vec<_>>();
+
+    ListPolicyChangeRequestsResponse {
+        items,
+        total: all_matching.len() as u64,
+    }
+}
+
+pub(crate) fn list_policy_versions_internal(
+    policy_id: String,
+    pagination: Option<PaginationInput>,
+) -> ListPolicyVersionsResponse {
+    let all_versions = store::list_policy_versions(&policy_id);
+    let offset = pagination
+        .as_ref()
+        .and_then(|input| input.offset)
+        .unwrap_or_default() as usize;
+    let limit = pagination
+        .as_ref()
+        .and_then(|input| input.limit)
+        .unwrap_or(50) as usize;
+
+    let items = all_versions
+        .iter()
+        .skip(offset)
+        .take(limit)
+        .cloned()
+        .collect::<Vec<_>>();
+
+    ListPolicyVersionsResponse {
+        items,
+        total: all_versions.len() as u64,
+    }
+}
+
+pub(crate) fn simulate_policy_decision_internal(
+    input: SimulatePolicyDecisionInput,
+) -> ApiResult<PolicyExplain> {
+    if input.policy_ids.is_empty() {
+        return Err(ApiError::new(
+            "empty_policy_binding",
+            "policy_ids cannot be empty",
+        ));
+    }
+
+    let tx_ctx = extract_tx_context(&input.intent)
+        .map_err(|error| ApiError::new(error.reason_code, error.message))?;
+    let loaded_specs = store::load_active_policy_specs(&input.policy_ids, ChainType::Evm)
+        .map_err(map_policy_load_error)?;
+    let specs = loaded_specs
+        .iter()
+        .map(|(policy_id, spec)| (policy_id.clone(), spec))
+        .collect::<Vec<_>>();
+
+    Ok(evaluate_policy_specs(&input.method, &specs, &tx_ctx))
+}
+
+fn map_policy_load_error(error: store::LoadActivePolicyError) -> ApiError {
+    match error {
+        store::LoadActivePolicyError::NotFound(policy_id) => ApiError::new(
+            ReasonCode::policy_not_found(&policy_id),
+            format!("policy {policy_id} not found"),
+        ),
+        store::LoadActivePolicyError::Inactive(policy_id) => ApiError::new(
+            ReasonCode::policy_inactive(&policy_id),
+            format!("policy {policy_id} is inactive"),
+        ),
+        store::LoadActivePolicyError::ChainMismatch(policy_id) => ApiError::new(
+            ReasonCode::policy_binding_chain_mismatch(&policy_id),
+            format!("policy {policy_id} chain mismatch"),
+        ),
+        store::LoadActivePolicyError::VersionMissing(policy_id) => ApiError::new(
+            ReasonCode::policy_not_found(&policy_id),
+            format!("policy {policy_id} active version missing"),
+        ),
+    }
+}
+
+fn parse_chain_id_from_eip155_network(network: &str) -> ApiResult<u64> {
+    let Some(raw_chain_id) = network.strip_prefix("eip155:") else {
+        return Err(ApiError::new(
+            ReasonCode::X402_UNSUPPORTED_NETWORK,
+            format!("unsupported network format: {network}"),
+        ));
+    };
+
+    raw_chain_id.parse::<u64>().map_err(|_| {
+        ApiError::new(
+            ReasonCode::X402_UNSUPPORTED_NETWORK,
+            format!("unsupported network chain id: {network}"),
+        )
+    })
+}
+
+fn is_caller_controller(caller: Principal) -> bool {
+    ic_cdk::api::is_controller(&caller)
+}
+
+async fn sign_message_hash_for_agent(
+    agent_principal: Principal,
+    message_hash: &[u8; 32],
+) -> ApiResult<String> {
+    #[cfg(not(test))]
+    {
+        let derivation_path = vec![
+            b"agent-wallet".to_vec(),
+            agent_principal.as_slice().to_vec(),
+        ];
+        let mut last_error: Option<ic_cdk::management_canister::SignCallError> = None;
+
+        for key_name in ECDSA_KEY_NAME_CANDIDATES {
+            let args = ic_cdk::management_canister::SignWithEcdsaArgs {
+                message_hash: message_hash.to_vec(),
+                derivation_path: derivation_path.clone(),
+                key_id: ic_cdk::management_canister::EcdsaKeyId {
+                    curve: ic_cdk::management_canister::EcdsaCurve::Secp256k1,
+                    name: key_name.to_string(),
+                },
+            };
+
+            match ic_cdk::management_canister::sign_with_ecdsa(&args).await {
+                Ok(result) => return Ok(format!("0x{}", hex_encode(&result.signature))),
+                Err(err) => {
+                    let invalid_key_name = matches!(
+                        &err,
+                        ic_cdk::management_canister::SignCallError::SignCostError(
+                            ic_cdk::api::SignCostError::InvalidKeyName
+                        )
+                    );
+
+                    if !invalid_key_name {
+                        return Err(ApiError::new(
+                            ReasonCode::SIGNING_FAILED,
+                            format!("failed to sign message hash: {err:?}"),
+                        ));
+                    }
+
+                    last_error = Some(err);
+                }
+            }
+        }
+
+        Err(ApiError::new(
+            ReasonCode::SIGNING_FAILED,
+            format!("failed to sign message hash with available ECDSA keys: {last_error:?}"),
+        ))
+    }
+
+    #[cfg(test)]
+    {
+        let mut signature = [0u8; 64];
+        signature[..32].copy_from_slice(message_hash);
+        signature[32..].copy_from_slice(message_hash);
+        let _ = agent_principal;
+        Ok(format!("0x{}", hex_encode(&signature)))
+    }
+}
+
+pub(crate) fn create_agent_internal(
+    caller: Principal,
+    timestamp_ns: u64,
+    is_controller: bool,
+    input: CreateAgentInput,
+) -> ApiResult<CreateAgentResponse> {
+    ensure_controller(caller, is_controller)?;
+
+    if store::agent_exists_for_principal(&input.principal) {
+        return Err(ApiError::new(
+            ReasonCode::AGENT_ALREADY_EXISTS_FOR_PRINCIPAL,
+            format!("agent already exists for principal {}", input.principal),
+        ));
+    }
+
+    let agent = AgentRecord {
+        agent_id: store::next_agent_id(),
+        principal: input.principal,
+        label: input.label,
+        metadata: input.metadata,
+        status: AgentStatus::Active,
+        policy_binding: input.policy_binding,
+        invited_by: None,
+        invite_id: None,
+        created_at_ns: timestamp_ns,
+        updated_at_ns: timestamp_ns,
+    };
+
+    store::insert_agent(agent.clone());
+    Ok(CreateAgentResponse { agent })
+}
+
+pub(crate) fn create_agent_invite_internal(
+    caller: Principal,
+    timestamp_ns: u64,
+    is_controller: bool,
+    input: CreateAgentInviteInput,
+    random_seed: Vec<u8>,
+) -> ApiResult<CreateAgentInviteResponse> {
+    ensure_controller(caller, is_controller)?;
+
+    let invite_id = store::next_invite_id();
+    let invite_secret = build_invite_secret(&random_seed, &invite_id);
+
+    let invite = AgentInvite {
+        invite_id: invite_id.clone(),
+        secret_hash: hash_invite_secret(&invite_secret),
+        created_by: caller,
+        expected_principal: input.expected_principal,
+        label: input.label,
+        metadata: input.metadata,
+        policy_binding: input.policy_binding,
+        status: InviteStatus::Pending,
+        expires_at_ns: input.expires_at_ns,
+        claimed_by: None,
+        claimed_at_ns: None,
+        revoked_at_ns: None,
+        created_at_ns: timestamp_ns,
+        updated_at_ns: timestamp_ns,
+    };
+
+    store::insert_invite(invite);
+
+    Ok(CreateAgentInviteResponse {
+        invite_id,
+        invite_secret,
+        status: InviteStatus::Pending,
+        expires_at_ns: input.expires_at_ns,
+    })
+}
+
+pub(crate) fn claim_agent_invite_internal(
+    caller: Principal,
+    timestamp_ns: u64,
+    input: ClaimAgentInviteInput,
+) -> ApiResult<ClaimAgentInviteResponse> {
+    let Some(mut invite) = refresh_invite(&input.invite_id, timestamp_ns) else {
+        return Err(ApiError::new(
+            ReasonCode::INVITE_NOT_FOUND,
+            format!("invite {} not found", input.invite_id),
+        ));
+    };
+
+    match invite.status {
+        InviteStatus::Pending => {}
+        InviteStatus::Claimed => {
+            return Err(ApiError::new(
+                ReasonCode::INVITE_ALREADY_CLAIMED,
+                "invite has already been claimed",
+            ));
+        }
+        InviteStatus::Revoked => {
+            return Err(ApiError::new(
+                ReasonCode::INVITE_REVOKED,
+                "invite has been revoked",
+            ));
+        }
+        InviteStatus::Expired => {
+            return Err(ApiError::new(
+                ReasonCode::INVITE_EXPIRED,
+                "invite has expired",
+            ));
+        }
+    }
+
+    if let Some(expected_principal) = invite.expected_principal {
+        if expected_principal != caller {
+            return Err(ApiError::new(
+                ReasonCode::INVITE_PRINCIPAL_MISMATCH,
+                "caller does not match expected invite principal",
+            ));
+        }
+    }
+
+    if !verify_invite_secret(&invite.secret_hash, &input.invite_secret) {
+        return Err(ApiError::new(
+            ReasonCode::INVITE_SECRET_MISMATCH,
+            "invite secret does not match",
+        ));
+    }
+
+    if store::agent_exists_for_principal(&caller) {
+        return Err(ApiError::new(
+            ReasonCode::AGENT_ALREADY_EXISTS_FOR_PRINCIPAL,
+            format!("agent already exists for principal {caller}"),
+        ));
+    }
+
+    let agent = AgentRecord {
+        agent_id: store::next_agent_id(),
+        principal: caller,
+        label: input
+            .label_override
+            .or_else(|| invite.label.clone())
+            .unwrap_or_else(|| "agent".to_string()),
+        metadata: invite.metadata.clone(),
+        status: AgentStatus::Active,
+        policy_binding: invite.policy_binding.clone(),
+        invited_by: Some(invite.created_by),
+        invite_id: Some(invite.invite_id.clone()),
+        created_at_ns: timestamp_ns,
+        updated_at_ns: timestamp_ns,
+    };
+    store::insert_agent(agent.clone());
+
+    invite
+        .transition_to(InviteStatus::Claimed, timestamp_ns)
+        .map_err(|error| ApiError::new(error.reason_code, "invalid invite transition"))?;
+    invite.claimed_by = Some(caller);
+    invite.claimed_at_ns = Some(timestamp_ns);
+    store::update_invite(invite.clone());
+
+    Ok(ClaimAgentInviteResponse {
+        agent,
+        invite_status: invite.status,
+    })
+}
+
+pub(crate) fn revoke_agent_invite_internal(
+    caller: Principal,
+    timestamp_ns: u64,
+    is_controller: bool,
+    invite_id: String,
+) -> ApiResult<InviteStatus> {
+    ensure_controller(caller, is_controller)?;
+
+    let Some(mut invite) = refresh_invite(&invite_id, timestamp_ns) else {
+        return Err(ApiError::new(
+            ReasonCode::INVITE_NOT_FOUND,
+            format!("invite {invite_id} not found"),
+        ));
+    };
+
+    match invite.status {
+        InviteStatus::Pending => {
+            invite
+                .transition_to(InviteStatus::Revoked, timestamp_ns)
+                .map_err(|error| ApiError::new(error.reason_code, "invalid invite transition"))?;
+            invite.revoked_at_ns = Some(timestamp_ns);
+            store::update_invite(invite.clone());
+            Ok(invite.status)
+        }
+        InviteStatus::Claimed => Err(ApiError::new(
+            ReasonCode::INVITE_ALREADY_CLAIMED,
+            "invite has already been claimed",
+        )),
+        InviteStatus::Revoked => Err(ApiError::new(
+            ReasonCode::INVITE_REVOKED,
+            "invite is already revoked",
+        )),
+        InviteStatus::Expired => Err(ApiError::new(
+            ReasonCode::INVITE_EXPIRED,
+            "invite has already expired",
+        )),
+    }
+}
+
+pub(crate) fn update_agent_status_internal(
+    caller: Principal,
+    timestamp_ns: u64,
+    is_controller: bool,
+    agent_id: String,
+    target_status: AgentStatus,
+) -> ApiResult<AgentStatus> {
+    ensure_controller(caller, is_controller)?;
+
+    let Some(mut agent) = store::get_agent(&agent_id) else {
+        return Err(ApiError::new(
+            ReasonCode::AGENT_NOT_FOUND,
+            format!("agent {agent_id} not found"),
+        ));
+    };
+
+    agent
+        .transition_to(target_status, timestamp_ns)
+        .map_err(|error| ApiError::new(error.reason_code, "invalid agent transition"))?;
+    store::update_agent(agent.clone());
+
+    Ok(agent.status)
+}
+
+pub(crate) fn get_agent_internal(agent_id: String) -> ApiResult<GetAgentResponse> {
+    let Some(agent) = store::get_agent(&agent_id) else {
+        return Err(ApiError::new(
+            ReasonCode::AGENT_NOT_FOUND,
+            format!("agent {agent_id} not found"),
+        ));
+    };
+
+    Ok(GetAgentResponse { agent })
+}
+
+pub(crate) fn get_agent_by_principal_internal(principal: Principal) -> ApiResult<GetAgentResponse> {
+    let Some(agent) = store::get_agent_by_principal(&principal) else {
+        return Err(ApiError::new(
+            ReasonCode::AGENT_NOT_FOUND,
+            format!("agent not found for principal {principal}"),
+        ));
+    };
+
+    Ok(GetAgentResponse { agent })
+}
+
+pub(crate) fn list_agents_internal(
+    status: Option<AgentStatus>,
+    pagination: Option<PaginationInput>,
+) -> ListAgentsResponse {
+    let all_matching = store::list_agent_ids()
+        .into_iter()
+        .filter_map(|agent_id| store::get_agent(&agent_id))
+        .filter(|agent| {
+            status
+                .as_ref()
+                .map(|expected| agent.status == *expected)
+                .unwrap_or(true)
+        })
+        .collect::<Vec<_>>();
+
+    let offset = pagination
+        .as_ref()
+        .and_then(|input| input.offset)
+        .unwrap_or_default() as usize;
+    let limit = pagination
+        .as_ref()
+        .and_then(|input| input.limit)
+        .unwrap_or(50) as usize;
+
+    let items = all_matching
+        .iter()
+        .skip(offset)
+        .take(limit)
+        .cloned()
+        .collect::<Vec<_>>();
+
+    ListAgentsResponse {
+        items,
+        total: all_matching.len() as u64,
+    }
+}
+
+pub(crate) fn get_invite_internal(
+    timestamp_ns: u64,
+    invite_id: String,
+) -> ApiResult<GetInviteResponse> {
+    let Some(invite) = refresh_invite(&invite_id, timestamp_ns) else {
+        return Err(ApiError::new(
+            ReasonCode::INVITE_NOT_FOUND,
+            format!("invite {invite_id} not found"),
+        ));
+    };
+
+    Ok(GetInviteResponse {
+        invite: invite.to_view(),
+    })
+}
+
+pub(crate) fn list_pending_invites_internal(
+    timestamp_ns: u64,
+    pagination: Option<PaginationInput>,
+) -> ListInvitesResponse {
+    let pending_items = store::list_pending_invite_ids()
+        .into_iter()
+        .filter_map(|invite_id| refresh_invite(&invite_id, timestamp_ns))
+        .filter(|invite| invite.status == InviteStatus::Pending)
+        .map(|invite| invite.to_view())
+        .collect::<Vec<_>>();
+
+    let offset = pagination
+        .as_ref()
+        .and_then(|input| input.offset)
+        .unwrap_or_default() as usize;
+    let limit = pagination
+        .as_ref()
+        .and_then(|input| input.limit)
+        .unwrap_or(50) as usize;
+
+    let items = pending_items
+        .iter()
+        .skip(offset)
+        .take(limit)
+        .cloned()
+        .collect::<Vec<_>>();
+
+    ListInvitesResponse {
+        items,
+        total: pending_items.len() as u64,
+    }
+}
+
+fn refresh_invite(invite_id: &str, timestamp_ns: u64) -> Option<AgentInvite> {
+    let mut invite = store::get_invite(invite_id)?;
+
+    if invite.status == InviteStatus::Pending
+        && timestamp_ns > invite.expires_at_ns
+        && invite
+            .transition_to(InviteStatus::Expired, timestamp_ns)
+            .is_ok()
+    {
+        store::update_invite(invite.clone());
+    }
+
+    Some(invite)
+}
+
 fn transition_request(
     request_id: &str,
     target_status: RequestStatus,
@@ -909,17 +2218,41 @@ fn transition_request(
             let mut released_spend_hold = false;
 
             if to_status == RequestStatus::Approved {
+                if let Err(error) = reserve_spend_windows_for_request(&request, timestamp_ns) {
+                    store::append_audit_event(AuditEvent {
+                        request_id: request_id.to_string(),
+                        event_type: AuditEventType::TransitionRejected,
+                        from_status: Some(from_status.clone()),
+                        to_status: Some(to_status.clone()),
+                        reason_code: error.reason_code.clone(),
+                        actor,
+                        timestamp_ns,
+                    });
+                    return Err(error);
+                }
+
                 reserved_spend_hold = store::reserve_spend_hold(
                     request_id,
                     request.agent_principal,
-                    request.intent.amount,
+                    request.intent.amount_for_hold().unwrap_or_default(),
                     timestamp_ns,
                 );
             }
 
-            if to_status.is_terminal() && store::release_spend_hold(request_id, timestamp_ns) {
-                request.spend_hold_released_at_ns = Some(timestamp_ns);
-                released_spend_hold = true;
+            if to_status.is_terminal() {
+                match to_status {
+                    RequestStatus::Confirmed | RequestStatus::PaidAndDelivered => {
+                        settle_spend_windows_for_request(&request, timestamp_ns);
+                    }
+                    _ => {
+                        release_spend_windows_for_request(&request, timestamp_ns);
+                    }
+                }
+
+                if store::release_spend_hold(request_id, timestamp_ns) {
+                    request.spend_hold_released_at_ns = Some(timestamp_ns);
+                    released_spend_hold = true;
+                }
             }
 
             store::update_request(request);
@@ -989,536 +2322,119 @@ fn transition_request(
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use candid::Principal;
-
-    use crate::api::dto::{
-        BuildX402PaymentHeaderInput, SubmitAgentWalletRequestInput, SubmitTxFinalityCallbackInput,
-        SubmitTxHashCallbackInput, SubmitX402PaymentRequestInput, SubmitX402PaymentResultInput,
-        X402CapabilityInput, X402PaymentFailureSource, X402PaymentResult,
-    };
-    use crate::domain::approval::ApprovalDecision;
-    use crate::domain::audit::{AuditEventType, ReasonCode};
-    use crate::domain::execution::TxFinalityStatus;
-    use crate::domain::policy::PolicyDecision;
-    use crate::domain::request::{RequestIntent, RequestStatus};
-    use crate::state::store;
-
-    use super::{
-        build_x402_payment_header_internal, get_request_internal, get_signed_payload_internal,
-        list_pending_approvals_internal, submit_agent_wallet_request_internal,
-        submit_request_approval_internal, submit_tx_finality_callback_internal,
-        submit_tx_hash_callback_internal, submit_x402_payment_request_internal,
-        submit_x402_payment_result_internal,
-    };
-
-    fn principal(seed: u8) -> Principal {
-        Principal::self_authenticating([seed; 32])
+fn reserve_spend_windows_for_request(
+    request: &AgentWalletRequest,
+    timestamp_ns: u64,
+) -> ApiResult<()> {
+    let amount = request.intent.amount_for_hold().unwrap_or_default();
+    if amount == 0 {
+        return Ok(());
     }
 
-    fn reset_state(approvers: Vec<Principal>) {
-        store::reset_for_tests(approvers);
-    }
-
-    fn submit_input(amount: u128) -> SubmitAgentWalletRequestInput {
-        SubmitAgentWalletRequestInput {
-            chain: "evm:8453".to_string(),
-            intent: RequestIntent {
-                method: "eth_sendTransaction".to_string(),
-                to: "0x1111111111111111111111111111111111111111".to_string(),
-                amount,
-            },
-            explanation: "test request".to_string(),
-            dedup_key: Some("dedup-1".to_string()),
+    for (policy_id, aggregation) in request_aggregation_rules(request) {
+        if aggregation.metric != "sum(tx.amount)" || aggregation.window_seconds == 0 {
+            continue;
         }
-    }
 
-    fn submit_x402_input(
-        resource_origin: &str,
-        payment_required_header: &str,
-        facilitator_url: &str,
-        dedup_key: Option<&str>,
-    ) -> SubmitX402PaymentRequestInput {
-        SubmitX402PaymentRequestInput {
-            resource_origin: resource_origin.to_string(),
-            payment_required_header: payment_required_header.to_string(),
-            facilitator_url: facilitator_url.to_string(),
-            explanation: "x402 request".to_string(),
-            dedup_key: dedup_key.map(str::to_string),
+        let bucket_start_ns =
+            spend_window_bucket_start_ns(request.created_at_ns, aggregation.window_seconds);
+        let key = format!("{policy_id}::{}::global::{bucket_start_ns}", aggregation.id);
+        let mut aggregate =
+            store::get_spend_window_aggregate(&key).unwrap_or(SpendWindowAggregate {
+                key: key.clone(),
+                amount_reserved: 0,
+                amount_settled: 0,
+                updated_at_ns: timestamp_ns,
+            });
+
+        let projected_total = aggregate
+            .amount_reserved
+            .saturating_add(aggregate.amount_settled)
+            .saturating_add(amount);
+        if projected_total > aggregation.limit {
+            return Err(ApiError::new(
+                "policy_default_deny",
+                format!(
+                    "spend window exceeded for {policy_id}::{} with amount {amount}",
+                    aggregation.id
+                ),
+            ));
         }
+
+        aggregate.amount_reserved = aggregate.amount_reserved.saturating_add(amount);
+        aggregate.updated_at_ns = timestamp_ns;
+        store::put_spend_window_aggregate(aggregate);
     }
 
-    fn valid_payment_required(network: &str, pay_to: &str, amount: &str) -> String {
-        format!(
-            r#"{{"x402Version":2,"accepts":[{{"scheme":"exact","network":"{network}","amount":"{amount}","asset":"0xA0b86991c6218b36c1d19d4a2e9eb0ce3606eb48","payTo":"{pay_to}","maxTimeoutSeconds":30}}]}}"#
-        )
+    Ok(())
+}
+
+fn settle_spend_windows_for_request(request: &AgentWalletRequest, timestamp_ns: u64) {
+    adjust_spend_windows_for_terminal(request, timestamp_ns, true);
+}
+
+fn release_spend_windows_for_request(request: &AgentWalletRequest, timestamp_ns: u64) {
+    adjust_spend_windows_for_terminal(request, timestamp_ns, false);
+}
+
+fn adjust_spend_windows_for_terminal(
+    request: &AgentWalletRequest,
+    timestamp_ns: u64,
+    settle: bool,
+) {
+    let amount = request.intent.amount_for_hold().unwrap_or_default();
+    if amount == 0 {
+        return;
     }
 
-    fn capability_list(network: &str) -> Vec<X402CapabilityInput> {
-        vec![X402CapabilityInput {
-            scheme: "exact".to_string(),
-            network: network.to_string(),
-        }]
-    }
+    for (policy_id, aggregation) in request_aggregation_rules(request) {
+        if aggregation.metric != "sum(tx.amount)" || aggregation.window_seconds == 0 {
+            continue;
+        }
 
-    #[test]
-    fn submit_request_creates_record_and_audit_event() {
-        reset_state(vec![principal(7)]);
+        let bucket_start_ns =
+            spend_window_bucket_start_ns(request.created_at_ns, aggregation.window_seconds);
+        let key = format!("{policy_id}::{}::global::{bucket_start_ns}", aggregation.id);
+        let Some(mut aggregate) = store::get_spend_window_aggregate(&key) else {
+            continue;
+        };
 
-        let response = submit_agent_wallet_request_internal(principal(1), 10, submit_input(100))
-            .expect("submit should succeed");
-
-        assert_eq!(response.status, RequestStatus::Approved);
-        assert_eq!(response.policy_decision, PolicyDecision::AutoApprove);
-
-        let request = get_request_internal(response.request_id)
-            .expect("request must be retrievable after submission");
-        assert_eq!(request.request.status, RequestStatus::Approved);
-        assert_eq!(request.audit_events.len(), 3);
-        assert_eq!(
-            request.audit_events[0].event_type,
-            AuditEventType::RequestCreated
-        );
-        assert_eq!(
-            request.audit_events[1].event_type,
-            AuditEventType::StatusTransition
-        );
-        assert_eq!(
-            request.audit_events[2].event_type,
-            AuditEventType::SpendHoldReserved
-        );
-    }
-
-    #[test]
-    fn escalated_request_is_inserted_into_pending_index() {
-        reset_state(vec![principal(7)]);
-
-        let response = submit_agent_wallet_request_internal(principal(1), 10, submit_input(5_000))
-            .expect("submit should succeed");
-
-        assert_eq!(response.status, RequestStatus::PendingApproval);
-        assert_eq!(response.policy_decision, PolicyDecision::Escalate);
-
-        let pending = list_pending_approvals_internal(None);
-        assert_eq!(pending.items.len(), 1);
-        assert_eq!(pending.items[0].request_id, response.request_id);
-    }
-
-    #[test]
-    fn approval_decision_updates_status_and_removes_pending_index_entry() {
-        let approver = principal(7);
-        reset_state(vec![approver]);
-
-        let submitted = submit_agent_wallet_request_internal(principal(1), 10, submit_input(5_000))
-            .expect("submit should succeed");
-
-        let status = submit_request_approval_internal(
-            principal(7),
-            11,
-            submitted.request_id.clone(),
-            ApprovalDecision::Approve,
-        )
-        .expect("approval should succeed");
-
-        assert_eq!(status, RequestStatus::Approved);
-
-        let pending = list_pending_approvals_internal(None);
-        assert!(pending.items.is_empty());
-
-        let request = get_request_internal(submitted.request_id)
-            .expect("request should be retrievable post-approval");
-        assert_eq!(request.request.status, RequestStatus::Approved);
-    }
-
-    #[test]
-    fn repeated_approval_decision_returns_deterministic_transition_reason() {
-        let approver = principal(7);
-        reset_state(vec![approver]);
-
-        let submitted = submit_agent_wallet_request_internal(principal(1), 10, submit_input(5_000))
-            .expect("submit should succeed");
-
-        submit_request_approval_internal(
-            principal(7),
-            11,
-            submitted.request_id.clone(),
-            ApprovalDecision::Approve,
-        )
-        .expect("first approval should succeed");
-
-        let err = submit_request_approval_internal(
-            principal(7),
-            12,
-            submitted.request_id,
-            ApprovalDecision::Approve,
-        )
-        .expect_err("second approval should fail");
-
-        assert_eq!(
-            err.reason_code,
-            ReasonCode::invalid_transition(&RequestStatus::Approved, &RequestStatus::Approved)
-        );
-    }
-
-    #[test]
-    fn duplicate_dedup_key_is_rejected_deterministically() {
-        reset_state(vec![principal(7)]);
-
-        submit_agent_wallet_request_internal(principal(1), 10, submit_input(100))
-            .expect("first submit should succeed");
-
-        let err = submit_agent_wallet_request_internal(principal(1), 11, submit_input(100))
-            .expect_err("duplicate dedup key must fail");
-
-        assert_eq!(err.reason_code, ReasonCode::DUPLICATE_DEDUP_KEY);
-    }
-
-    #[test]
-    fn signed_payload_moves_request_to_processing() {
-        reset_state(vec![principal(7)]);
-
-        let submitted = submit_agent_wallet_request_internal(principal(1), 10, submit_input(100))
-            .expect("submit should succeed");
-
-        let signed = get_signed_payload_internal(principal(1), 11, submitted.request_id.clone())
-            .expect("signed payload should be produced");
-        assert_eq!(signed.status, RequestStatus::Processing);
-        assert!(signed.signed_payload.signature_hex.starts_with("0x"));
-
-        let request = get_request_internal(submitted.request_id).expect("request should exist");
-        assert_eq!(request.request.status, RequestStatus::Processing);
-        assert!(request.request.signed_payload.is_some());
-    }
-
-    #[test]
-    fn callback_finality_releases_spend_hold() {
-        reset_state(vec![principal(7)]);
-
-        let submitted = submit_agent_wallet_request_internal(principal(1), 10, submit_input(100))
-            .expect("submit should succeed");
-        get_signed_payload_internal(principal(1), 11, submitted.request_id.clone())
-            .expect("signed payload should be produced");
-        submit_tx_hash_callback_internal(
-            principal(1),
-            12,
-            SubmitTxHashCallbackInput {
-                request_id: submitted.request_id.clone(),
-                tx_hash: "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-                    .to_string(),
-            },
-        )
-        .expect("tx hash callback should succeed");
-
-        let status = submit_tx_finality_callback_internal(
-            principal(1),
-            13,
-            SubmitTxFinalityCallbackInput {
-                request_id: submitted.request_id.clone(),
-                status: TxFinalityStatus::Confirmed,
-                block_number: Some(42),
-                reason: None,
-            },
-        )
-        .expect("finality callback should succeed");
-        assert_eq!(status, RequestStatus::Confirmed);
-
-        let request = get_request_internal(submitted.request_id).expect("request should exist");
-        assert_eq!(request.request.status, RequestStatus::Confirmed);
-        assert!(request.request.spend_hold_released_at_ns.is_some());
-    }
-
-    #[test]
-    fn callback_replay_tx_hash_is_rejected() {
-        reset_state(vec![principal(7)]);
-
-        let first = submit_agent_wallet_request_internal(principal(1), 10, submit_input(100))
-            .expect("first submit should succeed");
-        let second = submit_agent_wallet_request_internal(
-            principal(1),
-            11,
-            SubmitAgentWalletRequestInput {
-                dedup_key: Some("dedup-2".to_string()),
-                ..submit_input(101)
-            },
-        )
-        .expect("second submit should succeed");
-
-        get_signed_payload_internal(principal(1), 12, first.request_id.clone())
-            .expect("sign first");
-        get_signed_payload_internal(principal(1), 13, second.request_id.clone())
-            .expect("sign second");
-
-        let shared_hash = "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-        submit_tx_hash_callback_internal(
-            principal(1),
-            14,
-            SubmitTxHashCallbackInput {
-                request_id: first.request_id.clone(),
-                tx_hash: shared_hash.to_string(),
-            },
-        )
-        .expect("first hash should succeed");
-
-        let err = submit_tx_hash_callback_internal(
-            principal(1),
-            15,
-            SubmitTxHashCallbackInput {
-                request_id: second.request_id,
-                tx_hash: shared_hash.to_string(),
-            },
-        )
-        .expect_err("replayed hash should fail");
-        assert_eq!(err.reason_code, ReasonCode::REPLAY_TX_HASH);
-    }
-
-    #[test]
-    fn submit_x402_request_creates_context_and_auto_approves() {
-        reset_state(vec![principal(7)]);
-
-        let response = submit_x402_payment_request_internal(
-            principal(1),
-            10,
-            submit_x402_input(
-                "https://api.example.com",
-                &valid_payment_required(
-                    "eip155:8453",
-                    "0x1111111111111111111111111111111111111111",
-                    "100",
-                ),
-                "https://facilitator.example",
-                Some("x402-dedup-1"),
-            ),
-        )
-        .expect("submit x402 should succeed");
-
-        assert_eq!(response.status, RequestStatus::Approved);
-        assert_eq!(response.policy_decision, PolicyDecision::AutoApprove);
-
-        let request = get_request_internal(response.request_id).expect("request should exist");
-        let context = request
-            .request
-            .x402_payment
-            .expect("x402 context should exist");
-        assert_eq!(context.resource_origin, "https://api.example.com");
-        assert_eq!(context.network, "eip155:8453");
-        assert_eq!(context.amount, 100);
-        assert_eq!(context.asset, "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48");
-    }
-
-    #[test]
-    fn build_x402_header_transitions_to_signed_payment_payload() {
-        reset_state(vec![principal(7)]);
-
-        let submitted = submit_x402_payment_request_internal(
-            principal(1),
-            10,
-            submit_x402_input(
-                "https://api.example.com",
-                &valid_payment_required(
-                    "eip155:8453",
-                    "0x1111111111111111111111111111111111111111",
-                    "100",
-                ),
-                "https://facilitator.example",
-                Some("x402-dedup-2"),
-            ),
-        )
-        .expect("submit x402 should succeed");
-
-        let header = build_x402_payment_header_internal(
-            principal(1),
-            11,
-            BuildX402PaymentHeaderInput {
-                request_id: submitted.request_id.clone(),
-                facilitator_url: "https://facilitator.example".to_string(),
-                supported_capabilities: capability_list("eip155:8453"),
-                nonce: "nonce-1".to_string(),
-            },
-        )
-        .expect("header build should succeed");
-        assert_eq!(header.status, RequestStatus::SignedPaymentPayload);
-        assert!(header.payment_header.contains("PAYMENT-SIGNATURE"));
-
-        let request = get_request_internal(submitted.request_id).expect("request should exist");
-        assert_eq!(request.request.status, RequestStatus::SignedPaymentPayload);
-        assert_eq!(
-            request
-                .request
-                .x402_payment
-                .expect("x402 context should exist")
-                .retry_artifacts
-                .payment_header
-                .as_deref(),
-            Some(header.payment_header.as_str())
-        );
-    }
-
-    #[test]
-    fn x402_paid_and_delivered_releases_spend_hold() {
-        reset_state(vec![principal(7)]);
-
-        let submitted = submit_x402_payment_request_internal(
-            principal(1),
-            10,
-            submit_x402_input(
-                "https://api.example.com",
-                &valid_payment_required(
-                    "eip155:8453",
-                    "0x1111111111111111111111111111111111111111",
-                    "100",
-                ),
-                "https://facilitator.example",
-                Some("x402-dedup-3"),
-            ),
-        )
-        .expect("submit x402 should succeed");
-
-        build_x402_payment_header_internal(
-            principal(1),
-            11,
-            BuildX402PaymentHeaderInput {
-                request_id: submitted.request_id.clone(),
-                facilitator_url: "https://facilitator.example".to_string(),
-                supported_capabilities: capability_list("eip155:8453"),
-                nonce: "nonce-2".to_string(),
-            },
-        )
-        .expect("header build should succeed");
-
-        let status = submit_x402_payment_result_internal(
-            principal(1),
-            12,
-            SubmitX402PaymentResultInput {
-                request_id: submitted.request_id.clone(),
-                result: X402PaymentResult::PaidAndDelivered,
-                payment_response: Some(r#"{"status":"ok"}"#.to_string()),
-                failure_source: None,
-                failure_detail: None,
-                submission_id: "submission-1".to_string(),
-            },
-        )
-        .expect("result should succeed");
-        assert_eq!(status, RequestStatus::PaidAndDelivered);
-
-        let request = get_request_internal(submitted.request_id).expect("request should exist");
-        assert_eq!(request.request.status, RequestStatus::PaidAndDelivered);
-        assert!(request.request.spend_hold_released_at_ns.is_some());
-    }
-
-    #[test]
-    fn x402_result_replay_is_rejected() {
-        reset_state(vec![principal(7)]);
-
-        let submitted = submit_x402_payment_request_internal(
-            principal(1),
-            10,
-            submit_x402_input(
-                "https://api.example.com",
-                &valid_payment_required(
-                    "eip155:8453",
-                    "0x1111111111111111111111111111111111111111",
-                    "100",
-                ),
-                "https://facilitator.example",
-                Some("x402-dedup-4"),
-            ),
-        )
-        .expect("submit x402 should succeed");
-        build_x402_payment_header_internal(
-            principal(1),
-            11,
-            BuildX402PaymentHeaderInput {
-                request_id: submitted.request_id.clone(),
-                facilitator_url: "https://facilitator.example".to_string(),
-                supported_capabilities: capability_list("eip155:8453"),
-                nonce: "nonce-3".to_string(),
-            },
-        )
-        .expect("header build should succeed");
-
-        submit_x402_payment_result_internal(
-            principal(1),
-            12,
-            SubmitX402PaymentResultInput {
-                request_id: submitted.request_id.clone(),
-                result: X402PaymentResult::PaidAndDelivered,
-                payment_response: Some(r#"{"status":"ok"}"#.to_string()),
-                failure_source: None,
-                failure_detail: None,
-                submission_id: "submission-replay".to_string(),
-            },
-        )
-        .expect("first result should succeed");
-
-        let err = submit_x402_payment_result_internal(
-            principal(1),
-            13,
-            SubmitX402PaymentResultInput {
-                request_id: submitted.request_id,
-                result: X402PaymentResult::PaidAndDelivered,
-                payment_response: Some(r#"{"status":"ok"}"#.to_string()),
-                failure_source: None,
-                failure_detail: None,
-                submission_id: "submission-replay".to_string(),
-            },
-        )
-        .expect_err("replay should fail");
-        assert_eq!(err.reason_code, ReasonCode::X402_RESULT_REPLAY);
-    }
-
-    #[test]
-    fn x402_failure_mapping_is_deterministic() {
-        reset_state(vec![principal(7)]);
-
-        let submitted = submit_x402_payment_request_internal(
-            principal(1),
-            10,
-            submit_x402_input(
-                "https://api.example.com",
-                &valid_payment_required(
-                    "eip155:8453",
-                    "0x1111111111111111111111111111111111111111",
-                    "100",
-                ),
-                "https://facilitator.example",
-                Some("x402-dedup-5"),
-            ),
-        )
-        .expect("submit x402 should succeed");
-        build_x402_payment_header_internal(
-            principal(1),
-            11,
-            BuildX402PaymentHeaderInput {
-                request_id: submitted.request_id.clone(),
-                facilitator_url: "https://facilitator.example".to_string(),
-                supported_capabilities: capability_list("eip155:8453"),
-                nonce: "nonce-4".to_string(),
-            },
-        )
-        .expect("header build should succeed");
-
-        let status = submit_x402_payment_result_internal(
-            principal(1),
-            12,
-            SubmitX402PaymentResultInput {
-                request_id: submitted.request_id.clone(),
-                result: X402PaymentResult::PaymentFailed,
-                payment_response: Some(r#"{"error":"insufficient_funds"}"#.to_string()),
-                failure_source: Some(X402PaymentFailureSource::Facilitator),
-                failure_detail: Some("insufficient_funds".to_string()),
-                submission_id: "submission-failed".to_string(),
-            },
-        )
-        .expect("failed result should succeed");
-        assert_eq!(status, RequestStatus::PaymentFailed);
-
-        let request = get_request_internal(submitted.request_id).expect("request should exist");
-        assert_eq!(request.request.status, RequestStatus::PaymentFailed);
-        let failure_reason = request
-            .request
-            .terminal_reason
-            .expect("reason should exist");
-        assert!(failure_reason.contains(ReasonCode::X402_FACILITATOR_ERROR));
+        aggregate.amount_reserved = aggregate.amount_reserved.saturating_sub(amount);
+        if settle {
+            aggregate.amount_settled = aggregate.amount_settled.saturating_add(amount);
+        }
+        aggregate.updated_at_ns = timestamp_ns;
+        store::put_spend_window_aggregate(aggregate);
     }
 }
+
+fn request_aggregation_rules(
+    request: &AgentWalletRequest,
+) -> Vec<(String, crate::domain::policy::AggregationRule)> {
+    let mut out = Vec::new();
+
+    for policy_id in &request.policy_explain.evaluated_policies {
+        let Some(head) = store::get_policy_head(policy_id) else {
+            continue;
+        };
+        let Some(version) = store::get_policy_version(policy_id, head.active_version) else {
+            continue;
+        };
+
+        for aggregation in version.spec.aggregations {
+            out.push((policy_id.clone(), aggregation));
+        }
+    }
+
+    out
+}
+
+fn spend_window_bucket_start_ns(timestamp_ns: u64, window_seconds: u64) -> u64 {
+    let window_ns = window_seconds.saturating_mul(1_000_000_000);
+    if window_ns == 0 {
+        return timestamp_ns;
+    }
+    timestamp_ns.saturating_sub(timestamp_ns % window_ns)
+}
+
+ic_cdk::export_candid!();

@@ -183,6 +183,7 @@ fn cross_tenant_request_actions_are_rejected_for_non_owner_even_if_they_own_anot
     let controller = principal(42);
     let owner = principal(10);
     let attacker = principal(11);
+    let delegated_agent = principal(12);
 
     let (pic, canister_id) = setup_canister_with_config(
         vec![],
@@ -250,7 +251,7 @@ fn cross_tenant_request_actions_are_rejected_for_non_owner_even_if_they_own_anot
         &pic,
         canister_id,
         owner,
-        attacker,
+        delegated_agent,
         &owner_wallet.wallet_id,
         1_000_000,
     );

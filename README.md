@@ -20,6 +20,7 @@
 - `tests/*`: PocketIC integration tests for lifecycle, policy, and multitenant wallet isolation flows.
 - `frontend/src/*`: wallet-aware React UI with invite-gated signup and wallet-scoped request views.
 - `docs/design/*`: shaping/spec/implementation plans and review tasklists.
+- `docs/design/agent-invite-signing-runbook.md`: operator runbook for invite onboarding and transaction-signing request flow.
 
 ## Tooling
 

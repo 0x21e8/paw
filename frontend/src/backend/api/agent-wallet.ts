@@ -105,6 +105,15 @@ export interface AuditEvent {
     reason_code: string;
     event_type: AuditEventType;
 }
+export type SigningBackend = {
+    __kind__: "ChainKeyTestingCanister";
+    ChainKeyTestingCanister: {
+        canister_id: Principal;
+    };
+} | {
+    __kind__: "ManagementCanister";
+    ManagementCanister: null;
+};
 export interface PolicySpec {
     condition_sets: Array<ConditionSet>;
     aggregations: Array<AggregationRule>;
@@ -188,7 +197,6 @@ export interface PaginationInput {
 }
 export interface InitArgs {
     config?: RuntimeConfigInput;
-    approvers: Array<Principal>;
 }
 export type Result_8 = {
     __kind__: "Ok";
@@ -573,8 +581,8 @@ export type Result_22 = {
 export interface RuntimeConfigInput {
     max_explanation_bytes?: number;
     max_x402_payment_header_bytes?: number;
-    ecdsa_key_name_candidates?: Array<string>;
     max_agent_label_bytes?: number;
+    ecdsa_key_name?: string;
     allowed_x402_networks?: Array<string>;
     replay_retention_ns?: bigint;
     max_active_requests_per_agent?: number;
@@ -584,6 +592,7 @@ export interface RuntimeConfigInput {
     max_x402_nonce_bytes?: number;
     max_dedup_key_bytes?: number;
     max_requests_per_minute_per_agent?: number;
+    signing_backend?: SigningBackend;
     max_invite_label_override_bytes?: number;
     max_agent_metadata_bytes?: number;
     max_callback_failure_reason_bytes?: number;
@@ -659,10 +668,6 @@ export interface AgentWalletRequest {
 export interface SubmitPolicyChangeResponse {
     change_request: PolicyChangeRequestRecord;
 }
-export interface X402Capability {
-    scheme: string;
-    network: string;
-}
 export interface AgentInviteView {
     status: InviteStatus;
     claimed_by?: Principal;
@@ -679,20 +684,24 @@ export interface AgentInviteView {
     expires_at_ns: bigint;
     wallet_id?: string;
 }
+export interface AggregationFilter {
+    op: ConditionOperator;
+    field: string;
+    value: ConditionValue;
+}
 export interface SubmitAgentWalletRequestResponse {
     request_id: string;
     status: RequestStatus;
     policy_decision: PolicyDecision;
     policy_explain: PolicyExplain;
 }
-export interface AggregationFilter {
-    op: ConditionOperator;
-    field: string;
-    value: ConditionValue;
-}
 export interface ListWalletRequestsResponse {
     total: bigint;
     items: Array<AgentWalletRequest>;
+}
+export interface X402Capability {
+    scheme: string;
+    network: string;
 }
 export interface GetMyUserResponse {
     user: HumanUser;

@@ -22,7 +22,7 @@ import { AgentWallet } from "@agent-wallet/sdk";
 const wallet = await AgentWallet.create({
   canisterId: process.env.AGENT_WALLET_CANISTER_ID,
   host: process.env.ICP_HOST ?? "https://icp-api.io",
-  identityPath: process.env.AGENT_WALLET_IDENTITY_PATH ?? "./agent-identity.pem",
+  identityPath: process.env.AGENT_WALLET_IDENTITY_PATH ?? "./agent-identity.json",
   inviteUrl: process.env.AGENT_WALLET_INVITE_URL,
   inviteId: process.env.AGENT_WALLET_INVITE_ID,
   inviteSecret: process.env.AGENT_WALLET_INVITE_SECRET,

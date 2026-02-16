@@ -147,6 +147,49 @@ pub(crate) fn ensure_active_wallet_owner(
     ))
 }
 
+pub(crate) fn ensure_active_wallet_submitter(
+    caller: Principal,
+    wallet_id: &str,
+) -> ApiResult<AgentWallet> {
+    let wallet = ensure_active_wallet_owner(caller, wallet_id).or_else(|error| {
+        if error.reason_code != ReasonCode::UNAUTHORIZED_WALLET_OWNER {
+            return Err(error);
+        }
+
+        let wallet = store::get_wallet(wallet_id).ok_or_else(|| {
+            ApiError::new(
+                ReasonCode::WALLET_NOT_FOUND,
+                format!("wallet {wallet_id} not found"),
+            )
+        })?;
+
+        if wallet.status != AgentStatus::Active {
+            return Err(ApiError::new(
+                ReasonCode::AGENT_NOT_ACTIVE,
+                format!("wallet {wallet_id} is not active"),
+            ));
+        }
+
+        if wallet.agent_principal == Some(caller) {
+            if store::is_agent_active(&caller) {
+                return Ok(wallet);
+            }
+
+            return Err(ApiError::new(
+                ReasonCode::AGENT_NOT_ACTIVE,
+                format!("wallet agent {caller} is not active"),
+            ));
+        }
+
+        Err(ApiError::new(
+            ReasonCode::UNAUTHORIZED_WALLET_OWNER,
+            "caller is not wallet owner",
+        ))
+    })?;
+
+    Ok(wallet)
+}
+
 pub(crate) fn facilitator_urls_match(left: &str, right: &str) -> bool {
     left.trim_end_matches('/')
         .eq_ignore_ascii_case(right.trim_end_matches('/'))
@@ -193,8 +236,9 @@ mod tests {
     use crate::state::store;
 
     use super::{
-        ensure_active_wallet_owner, ensure_policy_owner_or_delegated_agent, ensure_wallet_owner,
-        validate_field_size, PolicyCreatorAuth,
+        ensure_active_wallet_owner, ensure_active_wallet_submitter,
+        ensure_policy_owner_or_delegated_agent, ensure_wallet_owner, validate_field_size,
+        PolicyCreatorAuth,
     };
 
     fn principal(seed: u8) -> Principal {
@@ -262,6 +306,77 @@ mod tests {
         let err = ensure_active_wallet_owner(owner, &wallet_id)
             .expect_err("suspended wallet should be rejected");
         assert_eq!(err.reason_code, "agent_not_active");
+    }
+
+    #[test]
+    fn ensure_active_wallet_submitter_allows_linked_active_agent() {
+        store::reset_for_tests(vec![]);
+        let owner = principal(1);
+        let delegated_agent = principal(3);
+        let wallet_id = "wlt-00000000000000000001".to_string();
+        store::insert_agent(AgentRecord {
+            agent_id: "agt-00000000000000000001".to_string(),
+            principal: delegated_agent,
+            label: "delegated".to_string(),
+            metadata: None,
+            status: AgentStatus::Active,
+            policy_binding: None,
+            invited_by: Some(owner),
+            invite_id: Some("inv-00000000000000000001".to_string()),
+            created_at_ns: 1,
+            updated_at_ns: 1,
+        });
+        store::insert_wallet(AgentWallet {
+            wallet_id: wallet_id.clone(),
+            owner_principal: owner,
+            agent_principal: Some(delegated_agent),
+            label: "wallet".to_string(),
+            metadata: None,
+            status: AgentStatus::Active,
+            evm_address: "0x0000000000000000000000000000000000000000".to_string(),
+            created_at_ns: 1,
+            updated_at_ns: 1,
+        });
+
+        let wallet = ensure_active_wallet_submitter(delegated_agent, &wallet_id)
+            .expect("linked active agent should be authorized");
+        assert_eq!(wallet.wallet_id, wallet_id);
+        assert_eq!(wallet.owner_principal, owner);
+    }
+
+    #[test]
+    fn ensure_active_wallet_submitter_rejects_inactive_agent() {
+        store::reset_for_tests(vec![]);
+        let owner = principal(1);
+        let delegated_agent = principal(3);
+        let wallet_id = "wlt-00000000000000000001".to_string();
+        store::insert_agent(AgentRecord {
+            agent_id: "agt-00000000000000000001".to_string(),
+            principal: delegated_agent,
+            label: "delegated".to_string(),
+            metadata: None,
+            status: AgentStatus::Suspended,
+            policy_binding: None,
+            invited_by: Some(owner),
+            invite_id: Some("inv-00000000000000000001".to_string()),
+            created_at_ns: 1,
+            updated_at_ns: 1,
+        });
+        store::insert_wallet(AgentWallet {
+            wallet_id: wallet_id.clone(),
+            owner_principal: owner,
+            agent_principal: Some(delegated_agent),
+            label: "wallet".to_string(),
+            metadata: None,
+            status: AgentStatus::Active,
+            evm_address: "0x0000000000000000000000000000000000000000".to_string(),
+            created_at_ns: 1,
+            updated_at_ns: 1,
+        });
+
+        let err = ensure_active_wallet_submitter(delegated_agent, &wallet_id)
+            .expect_err("inactive linked agent should be rejected");
+        assert_eq!(err.reason_code, ReasonCode::AGENT_NOT_ACTIVE);
     }
 
     #[test]

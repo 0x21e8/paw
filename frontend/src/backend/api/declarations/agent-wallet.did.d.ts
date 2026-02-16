@@ -224,10 +224,7 @@ export interface HumanUser {
   'display_name' : [] | [string],
   'created_at_ns' : bigint,
 }
-export interface InitArgs {
-  'config' : [] | [RuntimeConfigInput],
-  'approvers' : Array<Principal>,
-}
+export interface InitArgs { 'config' : [] | [RuntimeConfigInput] }
 export type InviteStatus = { 'Claimed' : null } |
   { 'Revoked' : null } |
   { 'Expired' : null } |
@@ -422,8 +419,8 @@ export type Result_9 = { 'Ok' : CreateUserSignupInviteCodeResponse } |
 export interface RuntimeConfigInput {
   'max_explanation_bytes' : [] | [number],
   'max_x402_payment_header_bytes' : [] | [number],
-  'ecdsa_key_name_candidates' : [] | [Array<string>],
   'max_agent_label_bytes' : [] | [number],
+  'ecdsa_key_name' : [] | [string],
   'allowed_x402_networks' : [] | [Array<string>],
   'replay_retention_ns' : [] | [bigint],
   'max_active_requests_per_agent' : [] | [number],
@@ -433,6 +430,7 @@ export interface RuntimeConfigInput {
   'max_x402_nonce_bytes' : [] | [number],
   'max_dedup_key_bytes' : [] | [number],
   'max_requests_per_minute_per_agent' : [] | [number],
+  'signing_backend' : [] | [SigningBackend],
   'max_invite_label_override_bytes' : [] | [number],
   'max_agent_metadata_bytes' : [] | [number],
   'max_callback_failure_reason_bytes' : [] | [number],
@@ -450,6 +448,10 @@ export interface SignedPayload {
   'canonical_payload' : string,
   'signature_hex' : string,
 }
+export type SigningBackend = {
+    'ChainKeyTestingCanister' : { 'canister_id' : Principal }
+  } |
+  { 'ManagementCanister' : null };
 export interface SignupPolicyResponse { 'require_signup_invite_code' : boolean }
 export interface SimulatePolicyDecisionInput {
   'method' : string,

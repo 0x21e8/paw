@@ -9,6 +9,10 @@
 import { IDL } from '@icp-sdk/core/candid';
 
 export const idlFactory = ({ IDL }) => {
+  const SigningBackend = IDL.Variant({
+    'ChainKeyTestingCanister' : IDL.Record({ 'canister_id' : IDL.Principal }),
+    'ManagementCanister' : IDL.Null,
+  });
   const X402Capability = IDL.Record({
     'scheme' : IDL.Text,
     'network' : IDL.Text,
@@ -20,8 +24,8 @@ export const idlFactory = ({ IDL }) => {
   const RuntimeConfigInput = IDL.Record({
     'max_explanation_bytes' : IDL.Opt(IDL.Nat32),
     'max_x402_payment_header_bytes' : IDL.Opt(IDL.Nat32),
-    'ecdsa_key_name_candidates' : IDL.Opt(IDL.Vec(IDL.Text)),
     'max_agent_label_bytes' : IDL.Opt(IDL.Nat32),
+    'ecdsa_key_name' : IDL.Opt(IDL.Text),
     'allowed_x402_networks' : IDL.Opt(IDL.Vec(IDL.Text)),
     'replay_retention_ns' : IDL.Opt(IDL.Nat64),
     'max_active_requests_per_agent' : IDL.Opt(IDL.Nat32),
@@ -31,6 +35,7 @@ export const idlFactory = ({ IDL }) => {
     'max_x402_nonce_bytes' : IDL.Opt(IDL.Nat32),
     'max_dedup_key_bytes' : IDL.Opt(IDL.Nat32),
     'max_requests_per_minute_per_agent' : IDL.Opt(IDL.Nat32),
+    'signing_backend' : IDL.Opt(SigningBackend),
     'max_invite_label_override_bytes' : IDL.Opt(IDL.Nat32),
     'max_agent_metadata_bytes' : IDL.Opt(IDL.Nat32),
     'max_callback_failure_reason_bytes' : IDL.Opt(IDL.Nat32),
@@ -42,10 +47,7 @@ export const idlFactory = ({ IDL }) => {
     'dedup_retention_ns' : IDL.Opt(IDL.Nat64),
     'read_apis_public' : IDL.Opt(IDL.Bool),
   });
-  const InitArgs = IDL.Record({
-    'config' : IDL.Opt(RuntimeConfigInput),
-    'approvers' : IDL.Vec(IDL.Principal),
-  });
+  const InitArgs = IDL.Record({ 'config' : IDL.Opt(RuntimeConfigInput) });
   const AgentStatus = IDL.Variant({
     'Active' : IDL.Null,
     'Suspended' : IDL.Null,
@@ -769,6 +771,10 @@ export const idlFactory = ({ IDL }) => {
 };
 
 export const init = ({ IDL }) => {
+  const SigningBackend = IDL.Variant({
+    'ChainKeyTestingCanister' : IDL.Record({ 'canister_id' : IDL.Principal }),
+    'ManagementCanister' : IDL.Null,
+  });
   const X402Capability = IDL.Record({
     'scheme' : IDL.Text,
     'network' : IDL.Text,
@@ -780,8 +786,8 @@ export const init = ({ IDL }) => {
   const RuntimeConfigInput = IDL.Record({
     'max_explanation_bytes' : IDL.Opt(IDL.Nat32),
     'max_x402_payment_header_bytes' : IDL.Opt(IDL.Nat32),
-    'ecdsa_key_name_candidates' : IDL.Opt(IDL.Vec(IDL.Text)),
     'max_agent_label_bytes' : IDL.Opt(IDL.Nat32),
+    'ecdsa_key_name' : IDL.Opt(IDL.Text),
     'allowed_x402_networks' : IDL.Opt(IDL.Vec(IDL.Text)),
     'replay_retention_ns' : IDL.Opt(IDL.Nat64),
     'max_active_requests_per_agent' : IDL.Opt(IDL.Nat32),
@@ -791,6 +797,7 @@ export const init = ({ IDL }) => {
     'max_x402_nonce_bytes' : IDL.Opt(IDL.Nat32),
     'max_dedup_key_bytes' : IDL.Opt(IDL.Nat32),
     'max_requests_per_minute_per_agent' : IDL.Opt(IDL.Nat32),
+    'signing_backend' : IDL.Opt(SigningBackend),
     'max_invite_label_override_bytes' : IDL.Opt(IDL.Nat32),
     'max_agent_metadata_bytes' : IDL.Opt(IDL.Nat32),
     'max_callback_failure_reason_bytes' : IDL.Opt(IDL.Nat32),
@@ -802,10 +809,7 @@ export const init = ({ IDL }) => {
     'dedup_retention_ns' : IDL.Opt(IDL.Nat64),
     'read_apis_public' : IDL.Opt(IDL.Bool),
   });
-  const InitArgs = IDL.Record({
-    'config' : IDL.Opt(RuntimeConfigInput),
-    'approvers' : IDL.Vec(IDL.Principal),
-  });
+  const InitArgs = IDL.Record({ 'config' : IDL.Opt(RuntimeConfigInput) });
   
   return [InitArgs];
 };

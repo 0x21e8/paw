@@ -9,7 +9,7 @@ Use `agent-wallet-cli.mjs` for wallet actions.
 
 ## Required Environment
 
-- `AGENT_WALLET_IDENTITY_PATH`: path to agent Ed25519 PEM file
+- `AGENT_WALLET_IDENTITY_PATH`: path to agent Ed25519 identity JSON file
 
 ## Optional Environment
 

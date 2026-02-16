@@ -36,7 +36,7 @@ async function defaultActorFactory(input: {
 
   const agent = HttpAgent.createSync({
     host: input.host,
-    identity: input.identity,
+    identity: input.identity as any,
   });
 
   if (input.host.includes("localhost") || input.host.includes("127.0.0.1")) {
@@ -68,7 +68,7 @@ export class AgentWallet {
   }
 
   static async create(config: AgentWalletConfig): Promise<AgentWallet> {
-    const resolvedIdentityPath = config.identityPath ?? "./agent-identity.pem";
+    const resolvedIdentityPath = config.identityPath ?? "./agent-identity.json";
     const persistedBootstrapConfig = await readBootstrapConfig(
       config.configPath ?? defaultBootstrapConfigPath(resolvedIdentityPath),
     );

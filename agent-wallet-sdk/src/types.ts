@@ -157,8 +157,9 @@ export interface AgentWalletConfig {
 }
 
 export interface IdentityLike {
-  toPem(): string;
   getPrincipal(): unknown;
+  toJSON?(): unknown;
+  toPem?(): string;
 }
 
 export interface ClaimInviteInput {

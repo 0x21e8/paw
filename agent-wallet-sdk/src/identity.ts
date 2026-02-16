@@ -2,7 +2,8 @@ import type { IdentityLike } from "./types.js";
 
 export interface IdentityAdapter<TIdentity extends IdentityLike = IdentityLike> {
   generate(): TIdentity;
-  fromPem(pem: string): TIdentity;
+  parse(value: string): TIdentity;
+  serialize(identity: TIdentity): string;
 }
 
 export interface LoadOrCreateIdentityInput<TIdentity extends IdentityLike = IdentityLike> {
@@ -19,10 +20,53 @@ export interface LoadOrCreateIdentityResult<TIdentity extends IdentityLike = Ide
 async function loadDefaultAdapter(): Promise<IdentityAdapter<IdentityLike>> {
   // @ts-ignore - optional peer dependency resolved in consumer projects.
   const mod = await import("@icp-sdk/core/identity");
-  return {
-    generate: () => mod.Ed25519KeyIdentity.generate(),
-    fromPem: (pem: string) => mod.Ed25519KeyIdentity.fromPem(pem),
+  const identityClass = mod.Ed25519KeyIdentity as unknown as {
+    generate: () => IdentityLike;
+    fromJSON?: (value: unknown) => IdentityLike;
+    fromPem?: (pem: string) => IdentityLike;
   };
+
+  if (typeof identityClass.fromJSON === "function") {
+    return {
+      generate: () => identityClass.generate(),
+      parse: (value: string) => {
+        try {
+          return identityClass.fromJSON!(value);
+        } catch {
+          try {
+            return identityClass.fromJSON!(JSON.parse(value));
+          } catch (error) {
+            throw new Error(`Invalid identity JSON: ${(error as Error).message}`);
+          }
+        }
+      },
+      serialize: (identity: IdentityLike) => {
+        const toJSON = (identity as { toJSON?: () => unknown }).toJSON;
+        if (typeof toJSON !== "function") {
+          throw new Error("Identity serialization requires toJSON() support");
+        }
+
+        return JSON.stringify(toJSON.call(identity), null, 2);
+      },
+    };
+  }
+
+  if (typeof identityClass.fromPem === "function") {
+    return {
+      generate: () => identityClass.generate(),
+      parse: (value: string) => identityClass.fromPem!(value),
+      serialize: (identity: IdentityLike) => {
+        const toPem = (identity as { toPem?: () => string }).toPem;
+        if (typeof toPem !== "function") {
+          throw new Error("Identity serialization requires toPem() support");
+        }
+
+        return toPem.call(identity);
+      },
+    };
+  }
+
+  throw new Error("Unsupported @icp-sdk/core/identity version");
 }
 
 async function fileExists(path: string): Promise<boolean> {
@@ -55,16 +99,16 @@ export async function loadOrCreateIdentity<TIdentity extends IdentityLike>(
   const path = await import("node:path");
 
   if (await fileExists(input.identityPath)) {
-    const pem = await fs.readFile(input.identityPath, "utf8");
+    const value = await fs.readFile(input.identityPath, "utf8");
     return {
-      identity: adapter.fromPem(pem),
+      identity: adapter.parse(value),
       created: false,
     };
   }
 
   const identity = adapter.generate();
   await fs.mkdir(path.dirname(input.identityPath), { recursive: true });
-  await fs.writeFile(input.identityPath, identity.toPem(), {
+  await fs.writeFile(input.identityPath, adapter.serialize(identity), {
     mode: 0o600,
   });
 

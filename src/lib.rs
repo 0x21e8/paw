@@ -13,7 +13,7 @@ use crate::api::dto::{
     ListPolicyChangeRequestsResponse, ListPolicyVersionsResponse,
     ListUserSignupInviteCodesResponse, ListWalletRequestsResponse, ListWalletsResponse,
     PaginationInput, PendingApprovalItem, RegisterUserInput, RegisterUserResponse,
-    SetAgentPolicyBindingInput, SignupPolicyResponse, SimulatePolicyDecisionInput,
+    SetWalletPolicyBindingInput, SignupPolicyResponse, SimulatePolicyDecisionInput,
     SubmitAgentWalletRequestInput, SubmitAgentWalletRequestResponse, SubmitPolicyChangeInput,
     SubmitPolicyChangeResponse, SubmitTxFinalityCallbackInput, SubmitTxHashCallbackInput,
     SubmitX402PaymentRequestInput, SubmitX402PaymentResultInput, UpdatePolicyLifecycleInput,
@@ -34,9 +34,9 @@ use crate::domain::execution::{
     TxFinalityStatus,
 };
 use crate::domain::policy::{
-    evaluate_policy_specs, AgentPolicyBinding, ChainType, PolicyChangeRequestRecord,
-    PolicyChangeStatus, PolicyDecision, PolicyEvalContext, PolicyExplain, PolicyHead,
-    PolicyLifecycleStatus, PolicyVersionRecord, SpendWindowAggregate,
+    evaluate_policy_specs, ChainType, PolicyChangeRequestRecord, PolicyChangeStatus,
+    PolicyDecision, PolicyEvalContext, PolicyExplain, PolicyHead, PolicyLifecycleStatus,
+    PolicyVersionRecord, SpendWindowAggregate, WalletPolicyBinding,
 };
 use crate::domain::request::{
     AgentWalletRequest, EvmIntent, RequestIntent, RequestStatus, X402PaymentContext,
@@ -355,13 +355,8 @@ fn approve_policy_change(
 }
 
 #[ic_cdk::update]
-fn set_agent_policy_binding(input: SetAgentPolicyBindingInput) -> ApiResult<AgentPolicyBinding> {
-    set_agent_policy_binding_internal(
-        ic_cdk::api::msg_caller(),
-        ic_cdk::api::time(),
-        is_caller_controller(ic_cdk::api::msg_caller()),
-        input,
-    )
+fn set_wallet_policy_binding(input: SetWalletPolicyBindingInput) -> ApiResult<WalletPolicyBinding> {
+    set_wallet_policy_binding_internal(ic_cdk::api::msg_caller(), ic_cdk::api::time(), input)
 }
 
 #[ic_cdk::query]
@@ -378,8 +373,8 @@ fn list_pending_approvals(pagination: Option<PaginationInput>) -> ListPendingApp
 }
 
 #[ic_cdk::query]
-fn get_agent_policy_binding(agent_id: String) -> ApiResult<AgentPolicyBinding> {
-    get_agent_policy_binding_internal(agent_id)
+fn get_wallet_policy_binding(wallet_id: String) -> ApiResult<WalletPolicyBinding> {
+    get_wallet_policy_binding_internal(ic_cdk::api::msg_caller(), wallet_id)
 }
 
 #[ic_cdk::query]
@@ -522,41 +517,36 @@ fn create_request_with_policy(
         true,
     )?;
 
-    let agent = store::get_agent_by_principal(&wallet_agent_principal).ok_or_else(|| {
+    let _agent = store::get_agent_by_principal(&wallet_agent_principal).ok_or_else(|| {
         ApiError::new(
             ReasonCode::AGENT_NOT_FOUND,
             format!("agent not found for wallet {wallet_id}"),
         )
     })?;
-    let binding = store::get_agent_policy_binding(&agent.agent_id).ok_or_else(|| {
-        ApiError::new(
-            ReasonCode::policy_binding_not_found(&agent.agent_id),
-            format!("policy binding not found for agent {}", agent.agent_id),
-        )
-    })?;
-    if binding.policy_ids.is_empty() {
-        return Err(ApiError::new(
-            "empty_policy_binding",
-            "policy_ids cannot be empty",
-        ));
-    }
-
     let tx_ctx = extract_tx_context(&intent)
         .map_err(|error| ApiError::new(error.reason_code, error.message))?;
-    let loaded_specs = store::load_active_policy_specs(&binding.policy_ids, ChainType::Evm)
-        .map_err(map_policy_load_error)?;
-    let specs = loaded_specs
-        .iter()
-        .map(|(policy_id, spec)| (policy_id.clone(), spec))
-        .collect::<Vec<_>>();
-    let policy_explain = evaluate_policy_specs(
-        &intent.method,
-        &specs,
-        &PolicyEvalContext {
-            tx: &tx_ctx,
-            x402: x402_payment.as_ref(),
-        },
-    );
+    let policy_explain = if let Some(binding) = store::get_wallet_policy_binding(&wallet_id) {
+        if binding.policy_ids.is_empty() {
+            default_owner_approval_policy_explain()
+        } else {
+            let loaded_specs = store::load_active_policy_specs(&binding.policy_ids, ChainType::Evm)
+                .map_err(map_policy_load_error)?;
+            let specs = loaded_specs
+                .iter()
+                .map(|(policy_id, spec)| (policy_id.clone(), spec))
+                .collect::<Vec<_>>();
+            evaluate_policy_specs(
+                &intent.method,
+                &specs,
+                &PolicyEvalContext {
+                    tx: &tx_ctx,
+                    x402: x402_payment.as_ref(),
+                },
+            )
+        }
+    } else {
+        default_owner_approval_policy_explain()
+    };
     let policy_decision = policy_explain.decision.clone();
 
     let request_id = store::next_request_id();
@@ -1129,14 +1119,52 @@ pub(crate) fn submit_request_approval_internal(
         &request_id,
         runtime_config.max_client_provided_id_bytes as usize,
     )?;
-    let Some(current_status) = store::get_request(&request_id).map(|request| request.status) else {
+    let Some(request) = store::get_request(&request_id) else {
         return Err(ApiError::new(
             ReasonCode::REQUEST_NOT_FOUND,
             format!("request {request_id} not found"),
         ));
     };
+    let current_status = request.status.clone();
 
-    if !store::is_approver(&caller) {
+    if request.policy_explain.reason_code == ReasonCode::POLICY_DEFAULT_OWNER_APPROVAL {
+        let Some(wallet_owner) = store::get_wallet_owner(&request.wallet_id) else {
+            store::append_audit_event(AuditEvent {
+                request_id: request_id.clone(),
+                event_type: AuditEventType::AuthorizationRejected,
+                from_status: Some(current_status.clone()),
+                to_status: Some(current_status),
+                reason_code: ReasonCode::WALLET_NOT_FOUND.to_string(),
+                actor: caller,
+                timestamp_ns,
+            });
+
+            return Err(ApiError::new(
+                ReasonCode::WALLET_NOT_FOUND,
+                format!(
+                    "wallet {} not found for request {request_id}",
+                    request.wallet_id
+                ),
+            ));
+        };
+
+        if caller != wallet_owner {
+            store::append_audit_event(AuditEvent {
+                request_id: request_id.clone(),
+                event_type: AuditEventType::AuthorizationRejected,
+                from_status: Some(current_status.clone()),
+                to_status: Some(current_status),
+                reason_code: ReasonCode::UNAUTHORIZED_APPROVER.to_string(),
+                actor: caller,
+                timestamp_ns,
+            });
+
+            return Err(ApiError::new(
+                ReasonCode::UNAUTHORIZED_APPROVER,
+                "caller is not the wallet owner approver",
+            ));
+        }
+    } else if !store::is_approver(&caller) {
         store::append_audit_event(AuditEvent {
             request_id: request_id.clone(),
             event_type: AuditEventType::AuthorizationRejected,
@@ -1880,32 +1908,59 @@ fn validate_policy_ids_for_binding(policy_ids: &[String]) -> ApiResult<()> {
     Ok(())
 }
 
-pub(crate) fn set_agent_policy_binding_internal(
+fn validate_policy_ids_for_wallet_binding(
+    wallet_owner: Principal,
+    policy_ids: &[String],
+) -> ApiResult<()> {
+    validate_policy_ids_for_binding(policy_ids)?;
+    for policy_id in policy_ids {
+        let Some(head) = store::get_policy_head(policy_id) else {
+            return Err(ApiError::new(
+                ReasonCode::policy_not_found(policy_id),
+                format!("policy {policy_id} not found"),
+            ));
+        };
+        if head.owner_id != wallet_owner {
+            return Err(ApiError::new(
+                "unauthorized_policy_owner",
+                format!("policy {policy_id} owner does not match wallet owner"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn set_wallet_policy_binding_internal(
     caller: Principal,
     timestamp_ns: u64,
-    is_controller: bool,
-    input: SetAgentPolicyBindingInput,
-) -> ApiResult<AgentPolicyBinding> {
-    ensure_controller(caller, is_controller)?;
-    validate_client_provided_id("agent_id", &input.agent_id)?;
-    validate_policy_ids_for_binding(&input.policy_ids)?;
+    input: SetWalletPolicyBindingInput,
+) -> ApiResult<WalletPolicyBinding> {
+    validate_client_provided_id("wallet_id", &input.wallet_id)?;
+    let wallet = ensure_wallet_owner(caller, &input.wallet_id)?;
+    validate_policy_ids_for_wallet_binding(wallet.owner_principal, &input.policy_ids)?;
 
-    let binding = AgentPolicyBinding {
-        agent_id: input.agent_id,
+    let binding = WalletPolicyBinding {
+        wallet_id: input.wallet_id,
         policy_ids: input.policy_ids,
         updated_at_ns: timestamp_ns,
     };
 
-    store::set_agent_policy_binding(binding.clone());
+    store::set_wallet_policy_binding(binding.clone());
     Ok(binding)
 }
 
-pub(crate) fn get_agent_policy_binding_internal(agent_id: String) -> ApiResult<AgentPolicyBinding> {
-    validate_client_provided_id("agent_id", &agent_id)?;
-    store::get_agent_policy_binding(&agent_id).ok_or_else(|| {
+pub(crate) fn get_wallet_policy_binding_internal(
+    caller: Principal,
+    wallet_id: String,
+) -> ApiResult<WalletPolicyBinding> {
+    validate_client_provided_id("wallet_id", &wallet_id)?;
+    if !is_caller_controller(caller) {
+        ensure_wallet_owner(caller, &wallet_id)?;
+    }
+    store::get_wallet_policy_binding(&wallet_id).ok_or_else(|| {
         ApiError::new(
-            ReasonCode::policy_binding_not_found(&agent_id),
-            format!("policy binding not found for agent {agent_id}"),
+            ReasonCode::policy_binding_not_found(&wallet_id),
+            format!("policy binding not found for wallet {wallet_id}"),
         )
     })
 }
@@ -2126,6 +2181,16 @@ fn map_policy_load_error(error: store::LoadActivePolicyError) -> ApiError {
             ReasonCode::policy_not_found(&policy_id),
             format!("policy {policy_id} active version missing"),
         ),
+    }
+}
+
+fn default_owner_approval_policy_explain() -> PolicyExplain {
+    PolicyExplain {
+        decision: PolicyDecision::Escalate,
+        matched_rules: vec![],
+        failed_conditions: vec![],
+        reason_code: ReasonCode::POLICY_DEFAULT_OWNER_APPROVAL.to_string(),
+        evaluated_policies: vec![],
     }
 }
 
@@ -2851,11 +2916,17 @@ pub(crate) fn create_agent_internal(
     };
 
     if let Some(policy_id) = input.policy_binding {
-        store::set_agent_policy_binding(AgentPolicyBinding {
-            agent_id: agent.agent_id.clone(),
-            policy_ids: vec![policy_id],
-            updated_at_ns: timestamp_ns,
-        });
+        if let Some(wallet) = store::get_wallet_by_agent_principal(&agent.principal) {
+            validate_policy_ids_for_wallet_binding(
+                wallet.owner_principal,
+                std::slice::from_ref(&policy_id),
+            )?;
+            store::set_wallet_policy_binding(WalletPolicyBinding {
+                wallet_id: wallet.wallet_id,
+                policy_ids: vec![policy_id],
+                updated_at_ns: timestamp_ns,
+            });
+        }
     }
 
     store::insert_agent(agent.clone());
@@ -2879,7 +2950,7 @@ pub(crate) fn create_agent_invite_internal(
         expires_at_ns,
     } = input;
 
-    let wallet_id = if let Some(wallet_id_value) = wallet_id {
+    let (wallet_id, wallet_owner) = if let Some(wallet_id_value) = wallet_id {
         validate_client_provided_id("wallet_id", &wallet_id_value)?;
         let wallet = ensure_wallet_owner(caller, &wallet_id_value)?;
         if !is_controller && wallet.status != AgentStatus::Active {
@@ -2888,10 +2959,10 @@ pub(crate) fn create_agent_invite_internal(
                 format!("wallet {wallet_id_value} is not active"),
             ));
         }
-        Some(wallet_id_value)
+        (Some(wallet_id_value), Some(wallet.owner_principal))
     } else {
         ensure_controller(caller, is_controller)?;
-        None
+        (None, None)
     };
 
     if let Some(expected_principal_value) = expected_principal.as_ref() {
@@ -2917,7 +2988,14 @@ pub(crate) fn create_agent_invite_internal(
             policy_binding_value,
             runtime_config.max_client_provided_id_bytes as usize,
         )?;
-        validate_policy_ids_for_binding(std::slice::from_ref(policy_binding_value))?;
+        if let Some(owner) = wallet_owner {
+            validate_policy_ids_for_wallet_binding(
+                owner,
+                std::slice::from_ref(policy_binding_value),
+            )?;
+        } else {
+            validate_policy_ids_for_binding(std::slice::from_ref(policy_binding_value))?;
+        }
     }
 
     let invite_id = store::next_invite_id();
@@ -3021,11 +3099,7 @@ pub(crate) fn claim_agent_invite_internal(
         ));
     }
 
-    if let Some(policy_id) = invite.policy_binding.as_ref() {
-        validate_policy_ids_for_binding(std::slice::from_ref(policy_id))?;
-    }
-
-    if let Some(wallet_id) = invite.wallet_id.as_ref() {
+    let wallet = if let Some(wallet_id) = invite.wallet_id.as_ref() {
         let wallet = store::get_wallet(wallet_id).ok_or_else(|| {
             ApiError::new(
                 ReasonCode::WALLET_NOT_FOUND,
@@ -3043,6 +3117,20 @@ pub(crate) fn claim_agent_invite_internal(
                 ReasonCode::WALLET_ALREADY_EXISTS_FOR_AGENT_PRINCIPAL,
                 format!("wallet {wallet_id} already has a linked agent"),
             ));
+        }
+        Some(wallet)
+    } else {
+        None
+    };
+
+    if let Some(policy_id) = invite.policy_binding.as_ref() {
+        if let Some(wallet_ref) = wallet.as_ref() {
+            validate_policy_ids_for_wallet_binding(
+                wallet_ref.owner_principal,
+                std::slice::from_ref(policy_id),
+            )?;
+        } else {
+            validate_policy_ids_for_binding(std::slice::from_ref(policy_id))?;
         }
     }
 
@@ -3074,23 +3162,16 @@ pub(crate) fn claim_agent_invite_internal(
         agent
     };
 
-    if let Some(policy_id) = invite.policy_binding.clone() {
-        store::set_agent_policy_binding(AgentPolicyBinding {
-            agent_id: agent.agent_id.clone(),
-            policy_ids: vec![policy_id],
-            updated_at_ns: timestamp_ns,
-        });
-    }
-
-    if let Some(wallet_id) = invite.wallet_id.clone() {
-        let mut wallet = store::get_wallet(&wallet_id).ok_or_else(|| {
-            ApiError::new(
-                ReasonCode::WALLET_NOT_FOUND,
-                format!("wallet {wallet_id} not found"),
-            )
-        })?;
+    if let Some(mut wallet) = wallet {
         wallet.agent_principal = Some(caller);
         wallet.updated_at_ns = timestamp_ns;
+        if let Some(policy_id) = invite.policy_binding.clone() {
+            store::set_wallet_policy_binding(WalletPolicyBinding {
+                wallet_id: wallet.wallet_id.clone(),
+                policy_ids: vec![policy_id],
+                updated_at_ns: timestamp_ns,
+            });
+        }
         store::update_wallet(wallet);
     }
 
@@ -3592,11 +3673,11 @@ mod tests {
         ethereum_address_from_uncompressed_pubkey, get_signup_policy_internal,
         map_policy_load_error, persist_signed_payload_if_still_approved,
         persist_x402_header_if_still_approved, register_user_internal,
-        submit_agent_wallet_request_internal, wallet_derivation_path, AgentStatus,
-        ClaimAgentInviteInput, ControllerCancelRequestInput, CreateAgentInput,
-        CreateAgentInviteInput, CreatePolicyInput, CreateUserSignupInviteCodeInput,
-        CreateWalletInput, InitArgs, RegisterUserInput, SignupInviteStatus,
-        SubmitAgentWalletRequestInput,
+        set_wallet_policy_binding_internal, submit_agent_wallet_request_internal,
+        wallet_derivation_path, AgentStatus, ClaimAgentInviteInput, ControllerCancelRequestInput,
+        CreateAgentInput, CreateAgentInviteInput, CreatePolicyInput,
+        CreateUserSignupInviteCodeInput, CreateWalletInput, InitArgs, RegisterUserInput,
+        SetWalletPolicyBindingInput, SignupInviteStatus, SubmitAgentWalletRequestInput,
     };
     use crate::config::{RuntimeConfig, RuntimeConfigInput};
     use crate::domain::agent::AgentWallet;
@@ -4455,6 +4536,7 @@ mod tests {
             },
         )
         .expect("policy creation should succeed");
+        let policy_id = policy.head.policy_id.clone();
         create_agent_internal(
             controller,
             12,
@@ -4463,7 +4545,7 @@ mod tests {
                 principal: wallet_agent,
                 label: "wallet-agent".to_string(),
                 metadata: None,
-                policy_binding: Some(policy.head.policy_id),
+                policy_binding: Some(policy_id.clone()),
             },
         )
         .expect("agent creation should succeed");
@@ -4481,10 +4563,19 @@ mod tests {
         let mut linked_wallet = wallet.clone();
         linked_wallet.agent_principal = Some(wallet_agent);
         store::update_wallet(linked_wallet);
+        set_wallet_policy_binding_internal(
+            owner,
+            14,
+            SetWalletPolicyBindingInput {
+                wallet_id: wallet.wallet_id.clone(),
+                policy_ids: vec![policy_id],
+            },
+        )
+        .expect("wallet policy binding should succeed");
 
         let submitted = submit_agent_wallet_request_internal(
             owner,
-            14,
+            15,
             SubmitAgentWalletRequestInput {
                 wallet_id: wallet.wallet_id.clone(),
                 intent: RequestIntent {

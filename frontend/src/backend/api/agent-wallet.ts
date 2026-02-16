@@ -105,10 +105,6 @@ export interface AuditEvent {
     reason_code: string;
     event_type: AuditEventType;
 }
-export interface SetAgentPolicyBindingInput {
-    policy_ids: Array<string>;
-    agent_id: string;
-}
 export interface PolicySpec {
     condition_sets: Array<ConditionSet>;
     aggregations: Array<AggregationRule>;
@@ -154,7 +150,7 @@ export type Result_26 = {
 };
 export type Result_12 = {
     __kind__: "Ok";
-    Ok: AgentPolicyBinding;
+    Ok: GetInviteResponse;
 } | {
     __kind__: "Err";
     Err: ApiError;
@@ -211,7 +207,7 @@ export interface PolicyVersionRecord {
 }
 export type Result_13 = {
     __kind__: "Ok";
-    Ok: GetInviteResponse;
+    Ok: GetMyUserResponse;
 } | {
     __kind__: "Err";
     Err: ApiError;
@@ -272,6 +268,11 @@ export type Result_21 = {
     __kind__: "Err";
     Err: ApiError;
 };
+export interface WalletPolicyBinding {
+    policy_ids: Array<string>;
+    updated_at_ns: bigint;
+    wallet_id: string;
+}
 export interface SimulatePolicyDecisionInput {
     method: string;
     policy_ids: Array<string>;
@@ -287,7 +288,7 @@ export interface ListWalletsResponse {
 }
 export type Result_18 = {
     __kind__: "Ok";
-    Ok: GetWalletResponse;
+    Ok: WalletPolicyBinding;
 } | {
     __kind__: "Err";
     Err: ApiError;
@@ -315,13 +316,10 @@ export interface SubmitX402PaymentRequestInput {
     dedup_key?: string;
     wallet_id: string;
 }
-export type Result_23 = {
-    __kind__: "Ok";
-    Ok: InviteStatus;
-} | {
-    __kind__: "Err";
-    Err: ApiError;
-};
+export interface RegisterUserInput {
+    invite_code?: string;
+    display_name?: string;
+}
 export interface UserSignupInviteView {
     status: InviteStatus;
     claimed_by?: Principal;
@@ -332,13 +330,16 @@ export interface UserSignupInviteView {
     created_at_ns: bigint;
     expires_at_ns?: bigint;
 }
-export interface RegisterUserInput {
-    invite_code?: string;
-    display_name?: string;
-}
 export type Result_15 = {
     __kind__: "Ok";
-    Ok: PolicyVersionRecord;
+    Ok: GetRequestResponse;
+} | {
+    __kind__: "Err";
+    Err: ApiError;
+};
+export type Result_23 = {
+    __kind__: "Ok";
+    Ok: InviteStatus;
 } | {
     __kind__: "Err";
     Err: ApiError;
@@ -374,16 +375,16 @@ export interface SubmitTxHashCallbackInput {
     request_id: string;
     tx_hash: string;
 }
-export interface BuildX402PaymentHeaderResponse {
-    request_id: string;
-    status: RequestStatus;
-    payment_header: string;
-}
 export interface CreateUserSignupInviteCodeResponse {
     status: InviteStatus;
     invite_id: string;
     invite_code: string;
     expires_at_ns?: bigint;
+}
+export interface BuildX402PaymentHeaderResponse {
+    request_id: string;
+    status: RequestStatus;
+    payment_header: string;
 }
 export interface SignupPolicyResponse {
     require_signup_invite_code: boolean;
@@ -460,6 +461,10 @@ export interface RegisterUserResponse {
     user: HumanUser;
     default_wallet: AgentWallet;
 }
+export interface SetWalletPolicyBindingInput {
+    policy_ids: Array<string>;
+    wallet_id: string;
+}
 export interface BuildX402PaymentHeaderInput {
     request_id: string;
     nonce: string;
@@ -498,7 +503,7 @@ export interface CreatePolicyResponse {
 }
 export type Result_17 = {
     __kind__: "Ok";
-    Ok: GetSignedPayloadResponse;
+    Ok: GetWalletResponse;
 } | {
     __kind__: "Err";
     Err: ApiError;
@@ -553,7 +558,7 @@ export type Result_1 = {
 };
 export type Result_16 = {
     __kind__: "Ok";
-    Ok: GetRequestResponse;
+    Ok: GetSignedPayloadResponse;
 } | {
     __kind__: "Err";
     Err: ApiError;
@@ -613,7 +618,7 @@ export type Result_24 = {
 };
 export type Result_14 = {
     __kind__: "Ok";
-    Ok: GetMyUserResponse;
+    Ok: PolicyVersionRecord;
 } | {
     __kind__: "Err";
     Err: ApiError;
@@ -688,11 +693,6 @@ export interface AggregationFilter {
 export interface ListWalletRequestsResponse {
     total: bigint;
     items: Array<AgentWalletRequest>;
-}
-export interface AgentPolicyBinding {
-    policy_ids: Array<string>;
-    updated_at_ns: bigint;
-    agent_id: string;
 }
 export interface GetMyUserResponse {
     user: HumanUser;
@@ -811,15 +811,15 @@ export interface 'agent-walletInterface' {
     create_wallet(arg0: CreateWalletInput): Promise<Result_10>;
     deactivate_policy(arg0: UpdatePolicyLifecycleInput): Promise<Result_1>;
     get_agent(arg0: string): Promise<Result_11>;
-    get_agent_policy_binding(arg0: string): Promise<Result_12>;
-    get_invite(arg0: string): Promise<Result_13>;
-    get_my_user(): Promise<Result_14>;
+    get_invite(arg0: string): Promise<Result_12>;
+    get_my_user(): Promise<Result_13>;
     get_policy(arg0: string): Promise<Result_1>;
-    get_policy_version(arg0: string, arg1: bigint | null): Promise<Result_15>;
-    get_request(arg0: string, arg1: PaginationInput | null): Promise<Result_16>;
-    get_signed_payload(arg0: string): Promise<Result_17>;
+    get_policy_version(arg0: string, arg1: bigint | null): Promise<Result_14>;
+    get_request(arg0: string, arg1: PaginationInput | null): Promise<Result_15>;
+    get_signed_payload(arg0: string): Promise<Result_16>;
     get_signup_policy(): Promise<SignupPolicyResponse>;
-    get_wallet(arg0: string): Promise<Result_18>;
+    get_wallet(arg0: string): Promise<Result_17>;
+    get_wallet_policy_binding(arg0: string): Promise<Result_18>;
     list_my_agent_invites(arg0: InviteStatus | null, arg1: PaginationInput | null): Promise<Result_19>;
     list_my_wallets(arg0: PaginationInput | null): Promise<ListWalletsResponse>;
     list_pending_approvals(arg0: PaginationInput | null): Promise<ListPendingApprovalsResponse>;
@@ -833,7 +833,7 @@ export interface 'agent-walletInterface' {
     revoke_agent(arg0: string): Promise<Result>;
     revoke_agent_invite(arg0: string): Promise<Result_23>;
     revoke_user_signup_invite_code(arg0: string): Promise<Result_23>;
-    set_agent_policy_binding(arg0: SetAgentPolicyBindingInput): Promise<Result_12>;
+    set_wallet_policy_binding(arg0: SetWalletPolicyBindingInput): Promise<Result_18>;
     simulate_policy_decision(arg0: SimulatePolicyDecisionInput): Promise<Result_24>;
     submit_agent_wallet_request(arg0: SubmitAgentWalletRequestInput): Promise<Result_25>;
     submit_policy_change(arg0: SubmitPolicyChangeInput): Promise<Result_26>;
@@ -844,7 +844,7 @@ export interface 'agent-walletInterface' {
     submit_x402_payment_result(arg0: SubmitX402PaymentResultInput): Promise<Result_5>;
     suspend_agent(arg0: string): Promise<Result>;
 }
-import type { AgentInviteView as _AgentInviteView, AgentPolicyBinding as _AgentPolicyBinding, AgentRecord as _AgentRecord, AgentStatus as _AgentStatus, AgentWallet as _AgentWallet, AgentWalletRequest as _AgentWalletRequest, AggregationFilter as _AggregationFilter, AggregationRule as _AggregationRule, ApiError as _ApiError, ApprovalDecision as _ApprovalDecision, AuditEvent as _AuditEvent, AuditEventType as _AuditEventType, BuildX402PaymentHeaderResponse as _BuildX402PaymentHeaderResponse, ChainType as _ChainType, ClaimAgentInviteInput as _ClaimAgentInviteInput, ClaimAgentInviteResponse as _ClaimAgentInviteResponse, ConditionOperator as _ConditionOperator, ConditionSet as _ConditionSet, ConditionValue as _ConditionValue, ControllerCancelRequestInput as _ControllerCancelRequestInput, CreateAgentInput as _CreateAgentInput, CreateAgentInviteInput as _CreateAgentInviteInput, CreateAgentInviteResponse as _CreateAgentInviteResponse, CreateAgentResponse as _CreateAgentResponse, CreatePolicyInput as _CreatePolicyInput, CreatePolicyResponse as _CreatePolicyResponse, CreateUserSignupInviteCodeInput as _CreateUserSignupInviteCodeInput, CreateUserSignupInviteCodeResponse as _CreateUserSignupInviteCodeResponse, CreateWalletInput as _CreateWalletInput, CreateWalletResponse as _CreateWalletResponse, EvmIntent as _EvmIntent, FieldSource as _FieldSource, GetAgentResponse as _GetAgentResponse, GetInviteResponse as _GetInviteResponse, GetMyUserResponse as _GetMyUserResponse, GetRequestResponse as _GetRequestResponse, GetSignedPayloadResponse as _GetSignedPayloadResponse, GetWalletResponse as _GetWalletResponse, HumanUser as _HumanUser, InviteStatus as _InviteStatus, ListInvitesResponse as _ListInvitesResponse, ListPoliciesResponse as _ListPoliciesResponse, ListPolicyChangeRequestsResponse as _ListPolicyChangeRequestsResponse, ListPolicyVersionsResponse as _ListPolicyVersionsResponse, ListUserSignupInviteCodesResponse as _ListUserSignupInviteCodesResponse, ListWalletRequestsResponse as _ListWalletRequestsResponse, ListWalletsResponse as _ListWalletsResponse, PaginationInput as _PaginationInput, PolicyAction as _PolicyAction, PolicyChangeRequestRecord as _PolicyChangeRequestRecord, PolicyChangeStatus as _PolicyChangeStatus, PolicyCondition as _PolicyCondition, PolicyDecision as _PolicyDecision, PolicyExplain as _PolicyExplain, PolicyHead as _PolicyHead, PolicyLifecycleStatus as _PolicyLifecycleStatus, PolicyRule as _PolicyRule, PolicySpec as _PolicySpec, PolicyVersionRecord as _PolicyVersionRecord, RegisterUserInput as _RegisterUserInput, RegisterUserResponse as _RegisterUserResponse, RequestIntent as _RequestIntent, RequestStatus as _RequestStatus, Result as _Result, Result_1 as _Result_1, Result_10 as _Result_10, Result_11 as _Result_11, Result_12 as _Result_12, Result_13 as _Result_13, Result_14 as _Result_14, Result_15 as _Result_15, Result_16 as _Result_16, Result_17 as _Result_17, Result_18 as _Result_18, Result_19 as _Result_19, Result_2 as _Result_2, Result_20 as _Result_20, Result_21 as _Result_21, Result_22 as _Result_22, Result_23 as _Result_23, Result_24 as _Result_24, Result_25 as _Result_25, Result_26 as _Result_26, Result_3 as _Result_3, Result_4 as _Result_4, Result_5 as _Result_5, Result_6 as _Result_6, Result_7 as _Result_7, Result_8 as _Result_8, Result_9 as _Result_9, SignedPayload as _SignedPayload, SimulatePolicyDecisionInput as _SimulatePolicyDecisionInput, SubmitAgentWalletRequestInput as _SubmitAgentWalletRequestInput, SubmitAgentWalletRequestResponse as _SubmitAgentWalletRequestResponse, SubmitPolicyChangeInput as _SubmitPolicyChangeInput, SubmitPolicyChangeResponse as _SubmitPolicyChangeResponse, SubmitTxFinalityCallbackInput as _SubmitTxFinalityCallbackInput, SubmitX402PaymentRequestInput as _SubmitX402PaymentRequestInput, SubmitX402PaymentResultInput as _SubmitX402PaymentResultInput, TxFinalityStatus as _TxFinalityStatus, UserSignupInviteView as _UserSignupInviteView, X402PaymentContext as _X402PaymentContext, X402PaymentFailureSource as _X402PaymentFailureSource, X402PaymentResult as _X402PaymentResult, X402RetryArtifacts as _X402RetryArtifacts } from "./declarations/agent_wallet.did.d.ts";
+import type { AgentInviteView as _AgentInviteView, AgentRecord as _AgentRecord, AgentStatus as _AgentStatus, AgentWallet as _AgentWallet, AgentWalletRequest as _AgentWalletRequest, AggregationFilter as _AggregationFilter, AggregationRule as _AggregationRule, ApiError as _ApiError, ApprovalDecision as _ApprovalDecision, AuditEvent as _AuditEvent, AuditEventType as _AuditEventType, BuildX402PaymentHeaderResponse as _BuildX402PaymentHeaderResponse, ChainType as _ChainType, ClaimAgentInviteInput as _ClaimAgentInviteInput, ClaimAgentInviteResponse as _ClaimAgentInviteResponse, ConditionOperator as _ConditionOperator, ConditionSet as _ConditionSet, ConditionValue as _ConditionValue, ControllerCancelRequestInput as _ControllerCancelRequestInput, CreateAgentInput as _CreateAgentInput, CreateAgentInviteInput as _CreateAgentInviteInput, CreateAgentInviteResponse as _CreateAgentInviteResponse, CreateAgentResponse as _CreateAgentResponse, CreatePolicyInput as _CreatePolicyInput, CreatePolicyResponse as _CreatePolicyResponse, CreateUserSignupInviteCodeInput as _CreateUserSignupInviteCodeInput, CreateUserSignupInviteCodeResponse as _CreateUserSignupInviteCodeResponse, CreateWalletInput as _CreateWalletInput, CreateWalletResponse as _CreateWalletResponse, EvmIntent as _EvmIntent, FieldSource as _FieldSource, GetAgentResponse as _GetAgentResponse, GetInviteResponse as _GetInviteResponse, GetMyUserResponse as _GetMyUserResponse, GetRequestResponse as _GetRequestResponse, GetSignedPayloadResponse as _GetSignedPayloadResponse, GetWalletResponse as _GetWalletResponse, HumanUser as _HumanUser, InviteStatus as _InviteStatus, ListInvitesResponse as _ListInvitesResponse, ListPoliciesResponse as _ListPoliciesResponse, ListPolicyChangeRequestsResponse as _ListPolicyChangeRequestsResponse, ListPolicyVersionsResponse as _ListPolicyVersionsResponse, ListUserSignupInviteCodesResponse as _ListUserSignupInviteCodesResponse, ListWalletRequestsResponse as _ListWalletRequestsResponse, ListWalletsResponse as _ListWalletsResponse, PaginationInput as _PaginationInput, PolicyAction as _PolicyAction, PolicyChangeRequestRecord as _PolicyChangeRequestRecord, PolicyChangeStatus as _PolicyChangeStatus, PolicyCondition as _PolicyCondition, PolicyDecision as _PolicyDecision, PolicyExplain as _PolicyExplain, PolicyHead as _PolicyHead, PolicyLifecycleStatus as _PolicyLifecycleStatus, PolicyRule as _PolicyRule, PolicySpec as _PolicySpec, PolicyVersionRecord as _PolicyVersionRecord, RegisterUserInput as _RegisterUserInput, RegisterUserResponse as _RegisterUserResponse, RequestIntent as _RequestIntent, RequestStatus as _RequestStatus, Result as _Result, Result_1 as _Result_1, Result_10 as _Result_10, Result_11 as _Result_11, Result_12 as _Result_12, Result_13 as _Result_13, Result_14 as _Result_14, Result_15 as _Result_15, Result_16 as _Result_16, Result_17 as _Result_17, Result_18 as _Result_18, Result_19 as _Result_19, Result_2 as _Result_2, Result_20 as _Result_20, Result_21 as _Result_21, Result_22 as _Result_22, Result_23 as _Result_23, Result_24 as _Result_24, Result_25 as _Result_25, Result_26 as _Result_26, Result_3 as _Result_3, Result_4 as _Result_4, Result_5 as _Result_5, Result_6 as _Result_6, Result_7 as _Result_7, Result_8 as _Result_8, Result_9 as _Result_9, SignedPayload as _SignedPayload, SimulatePolicyDecisionInput as _SimulatePolicyDecisionInput, SubmitAgentWalletRequestInput as _SubmitAgentWalletRequestInput, SubmitAgentWalletRequestResponse as _SubmitAgentWalletRequestResponse, SubmitPolicyChangeInput as _SubmitPolicyChangeInput, SubmitPolicyChangeResponse as _SubmitPolicyChangeResponse, SubmitTxFinalityCallbackInput as _SubmitTxFinalityCallbackInput, SubmitX402PaymentRequestInput as _SubmitX402PaymentRequestInput, SubmitX402PaymentResultInput as _SubmitX402PaymentResultInput, TxFinalityStatus as _TxFinalityStatus, UserSignupInviteView as _UserSignupInviteView, WalletPolicyBinding as _WalletPolicyBinding, X402PaymentContext as _X402PaymentContext, X402PaymentFailureSource as _X402PaymentFailureSource, X402PaymentResult as _X402PaymentResult, X402RetryArtifacts as _X402RetryArtifacts } from "./declarations/agent_wallet.did.d.ts";
 export class 'Agent-wallet' implements 'agent-walletInterface' {
     constructor(private actor: ActorSubclass<_SERVICE>){}
     async activate_agent(arg0: string): Promise<Result> {
@@ -899,76 +899,76 @@ export class 'Agent-wallet' implements 'agent-walletInterface' {
         const result = await this.actor.get_agent(arg0);
         return from_candid_Result_11_n124(result);
     }
-    async get_agent_policy_binding(arg0: string): Promise<Result_12> {
-        const result = await this.actor.get_agent_policy_binding(arg0);
+    async get_invite(arg0: string): Promise<Result_12> {
+        const result = await this.actor.get_invite(arg0);
         return from_candid_Result_12_n127(result);
     }
-    async get_invite(arg0: string): Promise<Result_13> {
-        const result = await this.actor.get_invite(arg0);
-        return from_candid_Result_13_n129(result);
-    }
-    async get_my_user(): Promise<Result_14> {
+    async get_my_user(): Promise<Result_13> {
         const result = await this.actor.get_my_user();
-        return from_candid_Result_14_n135(result);
+        return from_candid_Result_13_n133(result);
     }
     async get_policy(arg0: string): Promise<Result_1> {
         const result = await this.actor.get_policy(arg0);
         return from_candid_Result_1_n5(result);
     }
-    async get_policy_version(arg0: string, arg1: bigint | null): Promise<Result_15> {
-        const result = await this.actor.get_policy_version(arg0, to_candid_opt_n141(arg1));
-        return from_candid_Result_15_n142(result);
+    async get_policy_version(arg0: string, arg1: bigint | null): Promise<Result_14> {
+        const result = await this.actor.get_policy_version(arg0, to_candid_opt_n139(arg1));
+        return from_candid_Result_14_n140(result);
     }
-    async get_request(arg0: string, arg1: PaginationInput | null): Promise<Result_16> {
-        const result = await this.actor.get_request(arg0, to_candid_opt_n144(arg1));
-        return from_candid_Result_16_n147(result);
+    async get_request(arg0: string, arg1: PaginationInput | null): Promise<Result_15> {
+        const result = await this.actor.get_request(arg0, to_candid_opt_n142(arg1));
+        return from_candid_Result_15_n145(result);
     }
-    async get_signed_payload(arg0: string): Promise<Result_17> {
+    async get_signed_payload(arg0: string): Promise<Result_16> {
         const result = await this.actor.get_signed_payload(arg0);
-        return from_candid_Result_17_n175(result);
+        return from_candid_Result_16_n173(result);
     }
     async get_signup_policy(): Promise<SignupPolicyResponse> {
         const result = await this.actor.get_signup_policy();
         return result;
     }
-    async get_wallet(arg0: string): Promise<Result_18> {
+    async get_wallet(arg0: string): Promise<Result_17> {
         const result = await this.actor.get_wallet(arg0);
-        return from_candid_Result_18_n179(result);
+        return from_candid_Result_17_n177(result);
+    }
+    async get_wallet_policy_binding(arg0: string): Promise<Result_18> {
+        const result = await this.actor.get_wallet_policy_binding(arg0);
+        return from_candid_Result_18_n180(result);
     }
     async list_my_agent_invites(arg0: InviteStatus | null, arg1: PaginationInput | null): Promise<Result_19> {
-        const result = await this.actor.list_my_agent_invites(to_candid_opt_n182(arg0), to_candid_opt_n144(arg1));
+        const result = await this.actor.list_my_agent_invites(to_candid_opt_n182(arg0), to_candid_opt_n142(arg1));
         return from_candid_Result_19_n185(result);
     }
     async list_my_wallets(arg0: PaginationInput | null): Promise<ListWalletsResponse> {
-        const result = await this.actor.list_my_wallets(to_candid_opt_n144(arg0));
+        const result = await this.actor.list_my_wallets(to_candid_opt_n142(arg0));
         return from_candid_ListWalletsResponse_n190(result);
     }
     async list_pending_approvals(arg0: PaginationInput | null): Promise<ListPendingApprovalsResponse> {
-        const result = await this.actor.list_pending_approvals(to_candid_opt_n144(arg0));
+        const result = await this.actor.list_pending_approvals(to_candid_opt_n142(arg0));
         return result;
     }
     async list_pending_invites(arg0: PaginationInput | null): Promise<ListInvitesResponse> {
-        const result = await this.actor.list_pending_invites(to_candid_opt_n144(arg0));
+        const result = await this.actor.list_pending_invites(to_candid_opt_n142(arg0));
         return from_candid_ListInvitesResponse_n187(result);
     }
     async list_policies(arg0: PolicyLifecycleStatus | null, arg1: PaginationInput | null): Promise<ListPoliciesResponse> {
-        const result = await this.actor.list_policies(to_candid_opt_n193(arg0), to_candid_opt_n144(arg1));
+        const result = await this.actor.list_policies(to_candid_opt_n193(arg0), to_candid_opt_n142(arg1));
         return from_candid_ListPoliciesResponse_n196(result);
     }
     async list_policy_change_requests(arg0: PolicyChangeStatus | null, arg1: PaginationInput | null): Promise<ListPolicyChangeRequestsResponse> {
-        const result = await this.actor.list_policy_change_requests(to_candid_opt_n199(arg0), to_candid_opt_n144(arg1));
+        const result = await this.actor.list_policy_change_requests(to_candid_opt_n199(arg0), to_candid_opt_n142(arg1));
         return from_candid_ListPolicyChangeRequestsResponse_n202(result);
     }
     async list_policy_versions(arg0: string, arg1: PaginationInput | null): Promise<ListPolicyVersionsResponse> {
-        const result = await this.actor.list_policy_versions(arg0, to_candid_opt_n144(arg1));
+        const result = await this.actor.list_policy_versions(arg0, to_candid_opt_n142(arg1));
         return from_candid_ListPolicyVersionsResponse_n205(result);
     }
     async list_user_signup_invite_codes(arg0: InviteStatus | null, arg1: PaginationInput | null): Promise<Result_20> {
-        const result = await this.actor.list_user_signup_invite_codes(to_candid_opt_n182(arg0), to_candid_opt_n144(arg1));
+        const result = await this.actor.list_user_signup_invite_codes(to_candid_opt_n182(arg0), to_candid_opt_n142(arg1));
         return from_candid_Result_20_n208(result);
     }
     async list_wallet_requests(arg0: string, arg1: PaginationInput | null): Promise<Result_21> {
-        const result = await this.actor.list_wallet_requests(arg0, to_candid_opt_n144(arg1));
+        const result = await this.actor.list_wallet_requests(arg0, to_candid_opt_n142(arg1));
         return from_candid_Result_21_n215(result);
     }
     async register_user(arg0: RegisterUserInput): Promise<Result_22> {
@@ -987,9 +987,9 @@ export class 'Agent-wallet' implements 'agent-walletInterface' {
         const result = await this.actor.revoke_user_signup_invite_code(arg0);
         return from_candid_Result_23_n226(result);
     }
-    async set_agent_policy_binding(arg0: SetAgentPolicyBindingInput): Promise<Result_12> {
-        const result = await this.actor.set_agent_policy_binding(arg0);
-        return from_candid_Result_12_n127(result);
+    async set_wallet_policy_binding(arg0: SetWalletPolicyBindingInput): Promise<Result_18> {
+        const result = await this.actor.set_wallet_policy_binding(arg0);
+        return from_candid_Result_18_n180(result);
     }
     async simulate_policy_decision(arg0: SimulatePolicyDecisionInput): Promise<Result_24> {
         const result = await this.actor.simulate_policy_decision(to_candid_SimulatePolicyDecisionInput_n228(arg0));
@@ -1028,8 +1028,8 @@ export class 'Agent-wallet' implements 'agent-walletInterface' {
         return from_candid_Result_n1(result);
     }
 }
-function from_candid_AgentInviteView_n133(value: _AgentInviteView): AgentInviteView {
-    return from_candid_record_n134(value);
+function from_candid_AgentInviteView_n131(value: _AgentInviteView): AgentInviteView {
+    return from_candid_record_n132(value);
 }
 function from_candid_AgentRecord_n57(value: _AgentRecord): AgentRecord {
     return from_candid_record_n58(value);
@@ -1037,8 +1037,8 @@ function from_candid_AgentRecord_n57(value: _AgentRecord): AgentRecord {
 function from_candid_AgentStatus_n3(value: _AgentStatus): AgentStatus {
     return from_candid_variant_n4(value);
 }
-function from_candid_AgentWalletRequest_n151(value: _AgentWalletRequest): AgentWalletRequest {
-    return from_candid_record_n152(value);
+function from_candid_AgentWalletRequest_n149(value: _AgentWalletRequest): AgentWalletRequest {
+    return from_candid_record_n150(value);
 }
 function from_candid_AgentWallet_n122(value: _AgentWallet): AgentWallet {
     return from_candid_record_n123(value);
@@ -1049,11 +1049,11 @@ function from_candid_AggregationFilter_n28(value: _AggregationFilter): Aggregati
 function from_candid_AggregationRule_n25(value: _AggregationRule): AggregationRule {
     return from_candid_record_n26(value);
 }
-function from_candid_AuditEventType_n173(value: _AuditEventType): AuditEventType {
-    return from_candid_variant_n174(value);
+function from_candid_AuditEventType_n171(value: _AuditEventType): AuditEventType {
+    return from_candid_variant_n172(value);
 }
-function from_candid_AuditEvent_n170(value: _AuditEvent): AuditEvent {
-    return from_candid_record_n171(value);
+function from_candid_AuditEvent_n168(value: _AuditEvent): AuditEvent {
+    return from_candid_record_n169(value);
 }
 function from_candid_BuildX402PaymentHeaderResponse_n47(value: _BuildX402PaymentHeaderResponse): BuildX402PaymentHeaderResponse {
     return from_candid_record_n48(value);
@@ -1085,8 +1085,8 @@ function from_candid_CreateUserSignupInviteCodeResponse_n114(value: _CreateUserS
 function from_candid_CreateWalletResponse_n120(value: _CreateWalletResponse): CreateWalletResponse {
     return from_candid_record_n121(value);
 }
-function from_candid_EvmIntent_n165(value: _EvmIntent): EvmIntent {
-    return from_candid_variant_n166(value);
+function from_candid_EvmIntent_n163(value: _EvmIntent): EvmIntent {
+    return from_candid_variant_n164(value);
 }
 function from_candid_FieldSource_n42(value: _FieldSource): FieldSource {
     return from_candid_variant_n43(value);
@@ -1094,23 +1094,23 @@ function from_candid_FieldSource_n42(value: _FieldSource): FieldSource {
 function from_candid_GetAgentResponse_n126(value: _GetAgentResponse): GetAgentResponse {
     return from_candid_record_n71(value);
 }
-function from_candid_GetInviteResponse_n131(value: _GetInviteResponse): GetInviteResponse {
-    return from_candid_record_n132(value);
+function from_candid_GetInviteResponse_n129(value: _GetInviteResponse): GetInviteResponse {
+    return from_candid_record_n130(value);
 }
-function from_candid_GetMyUserResponse_n137(value: _GetMyUserResponse): GetMyUserResponse {
-    return from_candid_record_n138(value);
+function from_candid_GetMyUserResponse_n135(value: _GetMyUserResponse): GetMyUserResponse {
+    return from_candid_record_n136(value);
 }
-function from_candid_GetRequestResponse_n149(value: _GetRequestResponse): GetRequestResponse {
-    return from_candid_record_n150(value);
+function from_candid_GetRequestResponse_n147(value: _GetRequestResponse): GetRequestResponse {
+    return from_candid_record_n148(value);
 }
-function from_candid_GetSignedPayloadResponse_n177(value: _GetSignedPayloadResponse): GetSignedPayloadResponse {
-    return from_candid_record_n178(value);
+function from_candid_GetSignedPayloadResponse_n175(value: _GetSignedPayloadResponse): GetSignedPayloadResponse {
+    return from_candid_record_n176(value);
 }
-function from_candid_GetWalletResponse_n181(value: _GetWalletResponse): GetWalletResponse {
+function from_candid_GetWalletResponse_n179(value: _GetWalletResponse): GetWalletResponse {
     return from_candid_record_n121(value);
 }
-function from_candid_HumanUser_n139(value: _HumanUser): HumanUser {
-    return from_candid_record_n140(value);
+function from_candid_HumanUser_n137(value: _HumanUser): HumanUser {
+    return from_candid_record_n138(value);
 }
 function from_candid_InviteStatus_n60(value: _InviteStatus): InviteStatus {
     return from_candid_variant_n61(value);
@@ -1148,11 +1148,11 @@ function from_candid_PolicyChangeStatus_n19(value: _PolicyChangeStatus): PolicyC
 function from_candid_PolicyCondition_n40(value: _PolicyCondition): PolicyCondition {
     return from_candid_record_n41(value);
 }
-function from_candid_PolicyDecision_n153(value: _PolicyDecision): PolicyDecision {
-    return from_candid_variant_n154(value);
+function from_candid_PolicyDecision_n151(value: _PolicyDecision): PolicyDecision {
+    return from_candid_variant_n152(value);
 }
-function from_candid_PolicyExplain_n161(value: _PolicyExplain): PolicyExplain {
-    return from_candid_record_n162(value);
+function from_candid_PolicyExplain_n159(value: _PolicyExplain): PolicyExplain {
+    return from_candid_record_n160(value);
 }
 function from_candid_PolicyHead_n7(value: _PolicyHead): PolicyHead {
     return from_candid_record_n8(value);
@@ -1172,8 +1172,8 @@ function from_candid_PolicyVersionRecord_n108(value: _PolicyVersionRecord): Poli
 function from_candid_RegisterUserResponse_n224(value: _RegisterUserResponse): RegisterUserResponse {
     return from_candid_record_n225(value);
 }
-function from_candid_RequestIntent_n163(value: _RequestIntent): RequestIntent {
-    return from_candid_record_n164(value);
+function from_candid_RequestIntent_n161(value: _RequestIntent): RequestIntent {
+    return from_candid_record_n162(value);
 }
 function from_candid_RequestStatus_n49(value: _RequestStatus): RequestStatus {
     return from_candid_variant_n50(value);
@@ -1187,23 +1187,23 @@ function from_candid_Result_11_n124(value: _Result_11): Result_11 {
 function from_candid_Result_12_n127(value: _Result_12): Result_12 {
     return from_candid_variant_n128(value);
 }
-function from_candid_Result_13_n129(value: _Result_13): Result_13 {
-    return from_candid_variant_n130(value);
+function from_candid_Result_13_n133(value: _Result_13): Result_13 {
+    return from_candid_variant_n134(value);
 }
-function from_candid_Result_14_n135(value: _Result_14): Result_14 {
-    return from_candid_variant_n136(value);
+function from_candid_Result_14_n140(value: _Result_14): Result_14 {
+    return from_candid_variant_n141(value);
 }
-function from_candid_Result_15_n142(value: _Result_15): Result_15 {
-    return from_candid_variant_n143(value);
+function from_candid_Result_15_n145(value: _Result_15): Result_15 {
+    return from_candid_variant_n146(value);
 }
-function from_candid_Result_16_n147(value: _Result_16): Result_16 {
-    return from_candid_variant_n148(value);
+function from_candid_Result_16_n173(value: _Result_16): Result_16 {
+    return from_candid_variant_n174(value);
 }
-function from_candid_Result_17_n175(value: _Result_17): Result_17 {
-    return from_candid_variant_n176(value);
+function from_candid_Result_17_n177(value: _Result_17): Result_17 {
+    return from_candid_variant_n178(value);
 }
-function from_candid_Result_18_n179(value: _Result_18): Result_18 {
-    return from_candid_variant_n180(value);
+function from_candid_Result_18_n180(value: _Result_18): Result_18 {
+    return from_candid_variant_n181(value);
 }
 function from_candid_Result_19_n185(value: _Result_19): Result_19 {
     return from_candid_variant_n186(value);
@@ -1268,19 +1268,19 @@ function from_candid_SubmitPolicyChangeResponse_n248(value: _SubmitPolicyChangeR
 function from_candid_UserSignupInviteView_n213(value: _UserSignupInviteView): UserSignupInviteView {
     return from_candid_record_n214(value);
 }
-function from_candid_X402PaymentContext_n157(value: _X402PaymentContext): X402PaymentContext {
+function from_candid_X402PaymentContext_n155(value: _X402PaymentContext): X402PaymentContext {
+    return from_candid_record_n156(value);
+}
+function from_candid_X402RetryArtifacts_n157(value: _X402RetryArtifacts): X402RetryArtifacts {
     return from_candid_record_n158(value);
 }
-function from_candid_X402RetryArtifacts_n159(value: _X402RetryArtifacts): X402RetryArtifacts {
-    return from_candid_record_n160(value);
-}
-function from_candid_opt_n155(value: [] | [_SignedPayload]): SignedPayload | null {
+function from_candid_opt_n153(value: [] | [_SignedPayload]): SignedPayload | null {
     return value.length === 0 ? null : value[0];
 }
-function from_candid_opt_n156(value: [] | [_X402PaymentContext]): X402PaymentContext | null {
-    return value.length === 0 ? null : from_candid_X402PaymentContext_n157(value[0]);
+function from_candid_opt_n154(value: [] | [_X402PaymentContext]): X402PaymentContext | null {
+    return value.length === 0 ? null : from_candid_X402PaymentContext_n155(value[0]);
 }
-function from_candid_opt_n172(value: [] | [_RequestStatus]): RequestStatus | null {
+function from_candid_opt_n170(value: [] | [_RequestStatus]): RequestStatus | null {
     return value.length === 0 ? null : from_candid_RequestStatus_n49(value[0]);
 }
 function from_candid_opt_n21(value: [] | [bigint]): bigint | null {
@@ -1388,16 +1388,16 @@ function from_candid_record_n123(value: {
         wallet_id: value.wallet_id
     };
 }
-function from_candid_record_n132(value: {
+function from_candid_record_n130(value: {
     invite: _AgentInviteView;
 }): {
     invite: AgentInviteView;
 } {
     return {
-        invite: from_candid_AgentInviteView_n133(value.invite)
+        invite: from_candid_AgentInviteView_n131(value.invite)
     };
 }
-function from_candid_record_n134(value: {
+function from_candid_record_n132(value: {
     status: _InviteStatus;
     claimed_by: [] | [Principal];
     expected_principal: [] | [Principal];
@@ -1445,16 +1445,16 @@ function from_candid_record_n134(value: {
         wallet_id: record_opt_to_undefined(from_candid_opt_n59(value.wallet_id))
     };
 }
-function from_candid_record_n138(value: {
+function from_candid_record_n136(value: {
     user: _HumanUser;
 }): {
     user: HumanUser;
 } {
     return {
-        user: from_candid_HumanUser_n139(value.user)
+        user: from_candid_HumanUser_n137(value.user)
     };
 }
-function from_candid_record_n140(value: {
+function from_candid_record_n138(value: {
     principal: Principal;
     updated_at_ns: bigint;
     user_id: string;
@@ -1475,7 +1475,7 @@ function from_candid_record_n140(value: {
         created_at_ns: value.created_at_ns
     };
 }
-function from_candid_record_n150(value: {
+function from_candid_record_n148(value: {
     request: _AgentWalletRequest;
     audit_events_total: bigint;
     audit_events: Array<_AuditEvent>;
@@ -1485,12 +1485,12 @@ function from_candid_record_n150(value: {
     audit_events: Array<AuditEvent>;
 } {
     return {
-        request: from_candid_AgentWalletRequest_n151(value.request),
+        request: from_candid_AgentWalletRequest_n149(value.request),
         audit_events_total: value.audit_events_total,
-        audit_events: from_candid_vec_n169(value.audit_events)
+        audit_events: from_candid_vec_n167(value.audit_events)
     };
 }
-function from_candid_record_n152(value: {
+function from_candid_record_n150(value: {
     id: string;
     status: _RequestStatus;
     policy_decision: _PolicyDecision;
@@ -1532,25 +1532,25 @@ function from_candid_record_n152(value: {
     return {
         id: value.id,
         status: from_candid_RequestStatus_n49(value.status),
-        policy_decision: from_candid_PolicyDecision_n153(value.policy_decision),
+        policy_decision: from_candid_PolicyDecision_n151(value.policy_decision),
         terminal_block_number: record_opt_to_undefined(from_candid_opt_n21(value.terminal_block_number)),
         explanation: value.explanation,
-        signed_payload: record_opt_to_undefined(from_candid_opt_n155(value.signed_payload)),
+        signed_payload: record_opt_to_undefined(from_candid_opt_n153(value.signed_payload)),
         terminal_reason: record_opt_to_undefined(from_candid_opt_n59(value.terminal_reason)),
         agent_principal: value.agent_principal,
         updated_at_ns: value.updated_at_ns,
-        x402_payment: record_opt_to_undefined(from_candid_opt_n156(value.x402_payment)),
-        policy_explain: from_candid_PolicyExplain_n161(value.policy_explain),
+        x402_payment: record_opt_to_undefined(from_candid_opt_n154(value.x402_payment)),
+        policy_explain: from_candid_PolicyExplain_n159(value.policy_explain),
         spend_hold_released_at_ns: record_opt_to_undefined(from_candid_opt_n21(value.spend_hold_released_at_ns)),
         created_at_ns: value.created_at_ns,
-        intent: from_candid_RequestIntent_n163(value.intent),
+        intent: from_candid_RequestIntent_n161(value.intent),
         dedup_key: record_opt_to_undefined(from_candid_opt_n59(value.dedup_key)),
         tx_hash: record_opt_to_undefined(from_candid_opt_n59(value.tx_hash)),
         wallet_id: value.wallet_id,
         submitted_by: value.submitted_by
     };
 }
-function from_candid_record_n158(value: {
+function from_candid_record_n156(value: {
     asset: string;
     max_timeout_seconds: bigint;
     network: string;
@@ -1574,13 +1574,13 @@ function from_candid_record_n158(value: {
         max_timeout_seconds: value.max_timeout_seconds,
         network: value.network,
         resource_origin: value.resource_origin,
-        retry_artifacts: from_candid_X402RetryArtifacts_n159(value.retry_artifacts),
+        retry_artifacts: from_candid_X402RetryArtifacts_n157(value.retry_artifacts),
         facilitator_url: value.facilitator_url,
         amount: value.amount,
         pay_to: value.pay_to
     };
 }
-function from_candid_record_n160(value: {
+function from_candid_record_n158(value: {
     payment_header: [] | [string];
     payment_required_header: [] | [string];
     payment_response: [] | [string];
@@ -1595,7 +1595,7 @@ function from_candid_record_n160(value: {
         payment_response: record_opt_to_undefined(from_candid_opt_n59(value.payment_response))
     };
 }
-function from_candid_record_n162(value: {
+function from_candid_record_n160(value: {
     decision: _PolicyDecision;
     evaluated_policies: Array<string>;
     failed_conditions: Array<string>;
@@ -1609,14 +1609,14 @@ function from_candid_record_n162(value: {
     reason_code: string;
 } {
     return {
-        decision: from_candid_PolicyDecision_n153(value.decision),
+        decision: from_candid_PolicyDecision_n151(value.decision),
         evaluated_policies: value.evaluated_policies,
         failed_conditions: value.failed_conditions,
         matched_rules: value.matched_rules,
         reason_code: value.reason_code
     };
 }
-function from_candid_record_n164(value: {
+function from_candid_record_n162(value: {
     evm: _EvmIntent;
     method: string;
     chain_id: bigint;
@@ -1626,12 +1626,12 @@ function from_candid_record_n164(value: {
     chain_id: bigint;
 } {
     return {
-        evm: from_candid_EvmIntent_n165(value.evm),
+        evm: from_candid_EvmIntent_n163(value.evm),
         method: value.method,
         chain_id: value.chain_id
     };
 }
-function from_candid_record_n167(value: {
+function from_candid_record_n165(value: {
     to: string;
     value: [] | [string];
     calldata: string;
@@ -1646,7 +1646,7 @@ function from_candid_record_n167(value: {
         calldata: value.calldata
     };
 }
-function from_candid_record_n168(value: {
+function from_candid_record_n166(value: {
     to: string;
     token: [] | [string];
     amount: string;
@@ -1661,7 +1661,7 @@ function from_candid_record_n168(value: {
         amount: value.amount
     };
 }
-function from_candid_record_n171(value: {
+function from_candid_record_n169(value: {
     request_id: string;
     actor: Principal;
     timestamp_ns: bigint;
@@ -1682,13 +1682,13 @@ function from_candid_record_n171(value: {
         request_id: value.request_id,
         actor: value.actor,
         timestamp_ns: value.timestamp_ns,
-        from_status: record_opt_to_undefined(from_candid_opt_n172(value.from_status)),
-        to_status: record_opt_to_undefined(from_candid_opt_n172(value.to_status)),
+        from_status: record_opt_to_undefined(from_candid_opt_n170(value.from_status)),
+        to_status: record_opt_to_undefined(from_candid_opt_n170(value.to_status)),
         reason_code: value.reason_code,
-        event_type: from_candid_AuditEventType_n173(value.event_type)
+        event_type: from_candid_AuditEventType_n171(value.event_type)
     };
 }
-function from_candid_record_n178(value: {
+function from_candid_record_n176(value: {
     request_id: string;
     status: _RequestStatus;
     signed_payload: _SignedPayload;
@@ -1861,7 +1861,7 @@ function from_candid_record_n225(value: {
     default_wallet: AgentWallet;
 } {
     return {
-        user: from_candid_HumanUser_n139(value.user),
+        user: from_candid_HumanUser_n137(value.user),
         default_wallet: from_candid_AgentWallet_n122(value.default_wallet)
     };
 }
@@ -1894,8 +1894,8 @@ function from_candid_record_n243(value: {
     return {
         request_id: value.request_id,
         status: from_candid_RequestStatus_n49(value.status),
-        policy_decision: from_candid_PolicyDecision_n153(value.policy_decision),
-        policy_explain: from_candid_PolicyExplain_n161(value.policy_explain)
+        policy_decision: from_candid_PolicyDecision_n151(value.policy_decision),
+        policy_explain: from_candid_PolicyExplain_n159(value.policy_explain)
     };
 }
 function from_candid_record_n249(value: {
@@ -2197,25 +2197,6 @@ function from_candid_variant_n125(value: {
     } : value;
 }
 function from_candid_variant_n128(value: {
-    Ok: _AgentPolicyBinding;
-} | {
-    Err: _ApiError;
-}): {
-    __kind__: "Ok";
-    Ok: AgentPolicyBinding;
-} | {
-    __kind__: "Err";
-    Err: ApiError;
-} {
-    return "Ok" in value ? {
-        __kind__: "Ok",
-        Ok: value.Ok
-    } : "Err" in value ? {
-        __kind__: "Err",
-        Err: value.Err
-    } : value;
-}
-function from_candid_variant_n130(value: {
     Ok: _GetInviteResponse;
 } | {
     Err: _ApiError;
@@ -2228,13 +2209,13 @@ function from_candid_variant_n130(value: {
 } {
     return "Ok" in value ? {
         __kind__: "Ok",
-        Ok: from_candid_GetInviteResponse_n131(value.Ok)
+        Ok: from_candid_GetInviteResponse_n129(value.Ok)
     } : "Err" in value ? {
         __kind__: "Err",
         Err: value.Err
     } : value;
 }
-function from_candid_variant_n136(value: {
+function from_candid_variant_n134(value: {
     Ok: _GetMyUserResponse;
 } | {
     Err: _ApiError;
@@ -2247,13 +2228,13 @@ function from_candid_variant_n136(value: {
 } {
     return "Ok" in value ? {
         __kind__: "Ok",
-        Ok: from_candid_GetMyUserResponse_n137(value.Ok)
+        Ok: from_candid_GetMyUserResponse_n135(value.Ok)
     } : "Err" in value ? {
         __kind__: "Err",
         Err: value.Err
     } : value;
 }
-function from_candid_variant_n143(value: {
+function from_candid_variant_n141(value: {
     Ok: _PolicyVersionRecord;
 } | {
     Err: _ApiError;
@@ -2272,7 +2253,7 @@ function from_candid_variant_n143(value: {
         Err: value.Err
     } : value;
 }
-function from_candid_variant_n148(value: {
+function from_candid_variant_n146(value: {
     Ok: _GetRequestResponse;
 } | {
     Err: _ApiError;
@@ -2285,13 +2266,13 @@ function from_candid_variant_n148(value: {
 } {
     return "Ok" in value ? {
         __kind__: "Ok",
-        Ok: from_candid_GetRequestResponse_n149(value.Ok)
+        Ok: from_candid_GetRequestResponse_n147(value.Ok)
     } : "Err" in value ? {
         __kind__: "Err",
         Err: value.Err
     } : value;
 }
-function from_candid_variant_n154(value: {
+function from_candid_variant_n152(value: {
     AutoApprove: null;
 } | {
     Deny: null;
@@ -2319,7 +2300,7 @@ function from_candid_variant_n16(value: {
         Err: value.Err
     } : value;
 }
-function from_candid_variant_n166(value: {
+function from_candid_variant_n164(value: {
     ContractCall: {
         to: string;
         value: [] | [string];
@@ -2361,16 +2342,16 @@ function from_candid_variant_n166(value: {
 } {
     return "ContractCall" in value ? {
         __kind__: "ContractCall",
-        ContractCall: from_candid_record_n167(value.ContractCall)
+        ContractCall: from_candid_record_n165(value.ContractCall)
     } : "Approve" in value ? {
         __kind__: "Approve",
         Approve: value.Approve
     } : "Transfer" in value ? {
         __kind__: "Transfer",
-        Transfer: from_candid_record_n168(value.Transfer)
+        Transfer: from_candid_record_n166(value.Transfer)
     } : value;
 }
-function from_candid_variant_n174(value: {
+function from_candid_variant_n172(value: {
     TransitionRejected: null;
 } | {
     ReplayRejected: null;
@@ -2389,7 +2370,7 @@ function from_candid_variant_n174(value: {
 }): AuditEventType {
     return "TransitionRejected" in value ? AuditEventType.TransitionRejected : "ReplayRejected" in value ? AuditEventType.ReplayRejected : "AuthorizationRejected" in value ? AuditEventType.AuthorizationRejected : "RequestCreated" in value ? AuditEventType.RequestCreated : "SpendHoldReserved" in value ? AuditEventType.SpendHoldReserved : "SpendHoldReleased" in value ? AuditEventType.SpendHoldReleased : "ExecutionMetadataUpdated" in value ? AuditEventType.ExecutionMetadataUpdated : "StatusTransition" in value ? AuditEventType.StatusTransition : value;
 }
-function from_candid_variant_n176(value: {
+function from_candid_variant_n174(value: {
     Ok: _GetSignedPayloadResponse;
 } | {
     Err: _ApiError;
@@ -2402,13 +2383,13 @@ function from_candid_variant_n176(value: {
 } {
     return "Ok" in value ? {
         __kind__: "Ok",
-        Ok: from_candid_GetSignedPayloadResponse_n177(value.Ok)
+        Ok: from_candid_GetSignedPayloadResponse_n175(value.Ok)
     } : "Err" in value ? {
         __kind__: "Err",
         Err: value.Err
     } : value;
 }
-function from_candid_variant_n180(value: {
+function from_candid_variant_n178(value: {
     Ok: _GetWalletResponse;
 } | {
     Err: _ApiError;
@@ -2421,7 +2402,26 @@ function from_candid_variant_n180(value: {
 } {
     return "Ok" in value ? {
         __kind__: "Ok",
-        Ok: from_candid_GetWalletResponse_n181(value.Ok)
+        Ok: from_candid_GetWalletResponse_n179(value.Ok)
+    } : "Err" in value ? {
+        __kind__: "Err",
+        Err: value.Err
+    } : value;
+}
+function from_candid_variant_n181(value: {
+    Ok: _WalletPolicyBinding;
+} | {
+    Err: _ApiError;
+}): {
+    __kind__: "Ok";
+    Ok: WalletPolicyBinding;
+} | {
+    __kind__: "Err";
+    Err: ApiError;
+} {
+    return "Ok" in value ? {
+        __kind__: "Ok",
+        Ok: value.Ok
     } : "Err" in value ? {
         __kind__: "Err",
         Err: value.Err
@@ -2563,7 +2563,7 @@ function from_candid_variant_n237(value: {
 } {
     return "Ok" in value ? {
         __kind__: "Ok",
-        Ok: from_candid_PolicyExplain_n161(value.Ok)
+        Ok: from_candid_PolicyExplain_n159(value.Ok)
     } : "Err" in value ? {
         __kind__: "Err",
         Err: value.Err
@@ -2834,11 +2834,11 @@ function from_candid_variant_n75(value: {
         Err: value.Err
     } : value;
 }
-function from_candid_vec_n169(value: Array<_AuditEvent>): Array<AuditEvent> {
-    return value.map((x)=>from_candid_AuditEvent_n170(x));
+function from_candid_vec_n167(value: Array<_AuditEvent>): Array<AuditEvent> {
+    return value.map((x)=>from_candid_AuditEvent_n168(x));
 }
 function from_candid_vec_n189(value: Array<_AgentInviteView>): Array<AgentInviteView> {
-    return value.map((x)=>from_candid_AgentInviteView_n133(x));
+    return value.map((x)=>from_candid_AgentInviteView_n131(x));
 }
 function from_candid_vec_n192(value: Array<_AgentWallet>): Array<AgentWallet> {
     return value.map((x)=>from_candid_AgentWallet_n122(x));
@@ -2856,7 +2856,7 @@ function from_candid_vec_n212(value: Array<_UserSignupInviteView>): Array<UserSi
     return value.map((x)=>from_candid_UserSignupInviteView_n213(x));
 }
 function from_candid_vec_n219(value: Array<_AgentWalletRequest>): Array<AgentWalletRequest> {
-    return value.map((x)=>from_candid_AgentWalletRequest_n151(x));
+    return value.map((x)=>from_candid_AgentWalletRequest_n149(x));
 }
 function from_candid_vec_n24(value: Array<_AggregationRule>): Array<AggregationRule> {
     return value.map((x)=>from_candid_AggregationRule_n25(x));
@@ -2918,8 +2918,8 @@ function to_candid_FieldSource_n100(value: FieldSource): _FieldSource {
 function to_candid_InviteStatus_n183(value: InviteStatus): _InviteStatus {
     return to_candid_variant_n184(value);
 }
-function to_candid_PaginationInput_n145(value: PaginationInput): _PaginationInput {
-    return to_candid_record_n146(value);
+function to_candid_PaginationInput_n143(value: PaginationInput): _PaginationInput {
+    return to_candid_record_n144(value);
 }
 function to_candid_PolicyAction_n95(value: PolicyAction): _PolicyAction {
     return to_candid_variant_n96(value);
@@ -2972,11 +2972,11 @@ function to_candid_X402PaymentFailureSource_n260(value: X402PaymentFailureSource
 function to_candid_X402PaymentResult_n258(value: X402PaymentResult): _X402PaymentResult {
     return to_candid_variant_n259(value);
 }
-function to_candid_opt_n141(value: bigint | null): [] | [bigint] {
+function to_candid_opt_n139(value: bigint | null): [] | [bigint] {
     return value === null ? candid_none() : candid_some(value);
 }
-function to_candid_opt_n144(value: PaginationInput | null): [] | [_PaginationInput] {
-    return value === null ? candid_none() : candid_some(to_candid_PaginationInput_n145(value));
+function to_candid_opt_n142(value: PaginationInput | null): [] | [_PaginationInput] {
+    return value === null ? candid_none() : candid_some(to_candid_PaginationInput_n143(value));
 }
 function to_candid_opt_n182(value: InviteStatus | null): [] | [_InviteStatus] {
     return value === null ? candid_none() : candid_some(to_candid_InviteStatus_n183(value));
@@ -3008,7 +3008,7 @@ function to_candid_record_n117(value: {
         label: value.label
     };
 }
-function to_candid_record_n146(value: {
+function to_candid_record_n144(value: {
     offset?: bigint;
     limit?: bigint;
 }): {

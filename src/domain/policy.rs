@@ -177,8 +177,8 @@ pub struct PolicyChangeRequestRecord {
 }
 
 #[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-pub struct AgentPolicyBinding {
-    pub agent_id: String,
+pub struct WalletPolicyBinding {
+    pub wallet_id: String,
     pub policy_ids: Vec<String>,
     pub updated_at_ns: u64,
 }

@@ -7,8 +7,8 @@ use backend::api::dto::{
 use backend::config::RuntimeConfigInput;
 use candid::encode_one;
 use support::{
-    allow_transfer_spec, bind_agent_policy, create_policy, link_wallet_agent_via_invite, principal,
-    query_call, setup_canister_with_config, transfer_intent, update_call,
+    allow_transfer_spec, bind_wallet_policy, create_policy, link_wallet_agent_via_invite,
+    principal, query_call, setup_canister_with_config, transfer_intent, update_call,
 };
 
 #[test]
@@ -93,7 +93,7 @@ fn list_wallet_requests_is_wallet_scoped_and_owner_enforced() {
         .expect("create wallet input should encode"),
     );
     let wallet_b = wallet_b.expect("wallet-b should be created").wallet;
-    let claimed_a = link_wallet_agent_via_invite(
+    let _claimed_a = link_wallet_agent_via_invite(
         &pic,
         canister_id,
         owner,
@@ -101,7 +101,7 @@ fn list_wallet_requests_is_wallet_scoped_and_owner_enforced() {
         &wallet_a.wallet_id,
         1_000_000,
     );
-    let claimed_b = link_wallet_agent_via_invite(
+    let _claimed_b = link_wallet_agent_via_invite(
         &pic,
         canister_id,
         owner,
@@ -109,18 +109,18 @@ fn list_wallet_requests_is_wallet_scoped_and_owner_enforced() {
         &wallet_b.wallet_id,
         1_000_000,
     );
-    let _binding_a = bind_agent_policy(
+    let _binding_a = bind_wallet_policy(
         &pic,
         canister_id,
-        controller,
-        &claimed_a.agent.agent_id,
+        owner,
+        &wallet_a.wallet_id,
         vec![policy_id.clone()],
     );
-    let _binding_b = bind_agent_policy(
+    let _binding_b = bind_wallet_policy(
         &pic,
         canister_id,
-        controller,
-        &claimed_b.agent.agent_id,
+        owner,
+        &wallet_b.wallet_id,
         vec![policy_id],
     );
 

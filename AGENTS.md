@@ -12,7 +12,6 @@
 
 ## Documentation workflow
 - Treat `docs/design/` as a primary source of truth for requirements, architecture/design decisions, and user flows.
-- Keep `docs/learnings.md` updated with important learnings, root-cause notes, and practical problem-solution writeups discovered during implementation. Keep it short and concise. Try to compact it regularly.
 
 ## Validation and commits
 - After each feature is implemented, create a git commit.

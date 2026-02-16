@@ -8,15 +8,15 @@ mod support;
 use backend::api::dto::{
     ApiResult, BuildX402PaymentHeaderInput, BuildX402PaymentHeaderResponse, CreatePolicyInput,
     CreatePolicyResponse, GetRequestResponse, ListWalletsResponse, PaginationInput,
-    SetAgentPolicyBindingInput, SubmitAgentWalletRequestResponse, SubmitX402PaymentRequestInput,
+    SetWalletPolicyBindingInput, SubmitAgentWalletRequestResponse, SubmitX402PaymentRequestInput,
     SubmitX402PaymentResultInput, X402CapabilityInput, X402PaymentResult,
 };
 use backend::config::{FacilitatorCapabilityEntryInput, RuntimeConfigInput};
 use backend::domain::approval::ApprovalDecision;
 use backend::domain::audit::ReasonCode;
 use backend::domain::policy::{
-    AgentPolicyBinding, ChainType, ConditionOperator, ConditionValue, FieldSource, PolicyAction,
-    PolicyCondition, PolicyRule, PolicySpec,
+    ChainType, ConditionOperator, ConditionValue, FieldSource, PolicyAction, PolicyCondition,
+    PolicyRule, PolicySpec, WalletPolicyBinding,
 };
 use backend::domain::request::RequestStatus;
 use backend::domain::x402::X402Capability;
@@ -195,7 +195,6 @@ struct E2eEnv {
     canister_id: Principal,
     controller: Principal,
     approver: Principal,
-    owner: Principal,
     agent: Principal,
     attacker: Principal,
 }
@@ -204,7 +203,6 @@ impl E2eEnv {
     fn new_with_runtime_config(config: RuntimeConfigInput) -> Self {
         let controller = principal(42);
         let approver = principal(9);
-        let owner = principal(7);
         let agent = principal(1);
         let attacker = principal(88);
         let mut runtime_config = config;
@@ -219,31 +217,31 @@ impl E2eEnv {
             canister_id,
             controller,
             approver,
-            owner,
             agent,
             attacker,
         }
     }
 
     fn register_agent_with_policies(&self, policy_ids: Vec<String>) {
-        let agent_record = register_agent(&self.pic, self.canister_id, self.controller, self.agent);
-        let _binding: ApiResult<AgentPolicyBinding> = update_call(
-            &self.pic,
-            self.canister_id,
-            self.controller,
-            "set_agent_policy_binding",
-            encode_one(SetAgentPolicyBindingInput {
-                agent_id: agent_record.agent_id,
-                policy_ids,
-            })
-            .expect("binding input should encode"),
-        );
-        let _wallet = register_user_and_create_wallet(
+        let _agent_record =
+            register_agent(&self.pic, self.canister_id, self.controller, self.agent);
+        let wallet = register_user_and_create_wallet(
             &self.pic,
             self.canister_id,
             self.agent,
             self.agent,
             "agent-wallet",
+        );
+        let _binding: ApiResult<WalletPolicyBinding> = update_call(
+            &self.pic,
+            self.canister_id,
+            self.agent,
+            "set_wallet_policy_binding",
+            encode_one(SetWalletPolicyBindingInput {
+                wallet_id: wallet.wallet_id,
+                policy_ids,
+            })
+            .expect("binding input should encode"),
         );
     }
 
@@ -266,10 +264,10 @@ impl E2eEnv {
         let owner_registration: ApiResult<backend::api::dto::RegisterUserResponse> = update_call(
             &self.pic,
             self.canister_id,
-            self.owner,
+            self.agent,
             "register_user",
             encode_one(backend::api::dto::RegisterUserInput {
-                display_name: Some(format!("owner-{}", self.owner.to_text())),
+                display_name: Some(format!("owner-{}", self.agent.to_text())),
                 invite_code: None,
             })
             .expect("register user input should encode"),
@@ -284,10 +282,10 @@ impl E2eEnv {
         let response: ApiResult<CreatePolicyResponse> = update_call(
             &self.pic,
             self.canister_id,
-            self.owner,
+            self.agent,
             "create_policy",
             encode_one(CreatePolicyInput {
-                owner_id: self.owner,
+                owner_id: self.agent,
                 chain_type: ChainType::Evm,
                 spec,
             })

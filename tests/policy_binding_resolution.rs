@@ -2,32 +2,28 @@ mod support;
 
 use backend::api::dto::{
     ApiResult, CreateAgentInput, CreateAgentResponse, SubmitAgentWalletRequestInput,
-    UpdatePolicyLifecycleInput,
+    SubmitX402PaymentRequestInput, UpdatePolicyLifecycleInput,
 };
+use backend::domain::approval::ApprovalDecision;
+use backend::domain::audit::ReasonCode;
+use backend::domain::policy::PolicyDecision;
 use backend::domain::request::RequestStatus;
-use candid::encode_one;
+use candid::{encode_args, encode_one};
 use support::{
-    allow_transfer_spec, bind_agent_policy, create_policy, deny_transfer_to_spec, principal,
+    allow_transfer_spec, bind_wallet_policy, create_policy, deny_transfer_to_spec, principal,
     query_call, register_agent, register_user_and_create_wallet, setup_canister, transfer_intent,
     update_call,
 };
 
 #[test]
-fn unbound_agent_is_rejected_fail_closed() {
+fn unbound_agent_defaults_to_owner_approval() {
     let controller = principal(42);
     let agent_principal = principal(1);
-    let owner = principal(7);
-    let (pic, canister_id) = setup_canister(vec![principal(9)], controller);
+    let owner = agent_principal;
+    let configured_approver = principal(9);
+    let (pic, canister_id) = setup_canister(vec![configured_approver], controller);
 
-    let _policy = create_policy(
-        &pic,
-        canister_id,
-        controller,
-        owner,
-        allow_transfer_spec(100, false),
-    );
-
-    let agent = register_agent(&pic, canister_id, controller, agent_principal);
+    let _agent = register_agent(&pic, canister_id, controller, agent_principal);
     let wallet = register_user_and_create_wallet(
         &pic,
         canister_id,
@@ -42,7 +38,7 @@ fn unbound_agent_is_rejected_fail_closed() {
         agent_principal,
         "submit_agent_wallet_request",
         encode_one(SubmitAgentWalletRequestInput {
-            wallet_id: wallet.wallet_id,
+            wallet_id: wallet.wallet_id.clone(),
             intent: transfer_intent(10, "0x1111111111111111111111111111111111111111"),
             explanation: "unbound should fail".to_string(),
             dedup_key: Some("binding-unbound".to_string()),
@@ -50,10 +46,112 @@ fn unbound_agent_is_rejected_fail_closed() {
         .expect("submit input should encode"),
     );
 
-    let err = submit.expect_err("unbound agent should fail");
+    let submit = submit.expect("unbound wallet should default to owner approval");
+    assert_eq!(submit.status, RequestStatus::PendingApproval);
+    assert_eq!(submit.policy_decision, PolicyDecision::Escalate);
     assert_eq!(
-        err.reason_code,
-        format!("policy_binding_not_found::{}", agent.agent_id)
+        submit.policy_explain.reason_code,
+        ReasonCode::POLICY_DEFAULT_OWNER_APPROVAL
+    );
+    assert!(submit.policy_explain.evaluated_policies.is_empty());
+
+    let configured_approver_result: ApiResult<RequestStatus> = update_call(
+        &pic,
+        canister_id,
+        configured_approver,
+        "submit_request_approval",
+        encode_args((submit.request_id.clone(), ApprovalDecision::Approve))
+            .expect("approval args should encode"),
+    );
+    assert_eq!(
+        configured_approver_result
+            .expect_err("configured approver must not approve default owner approval")
+            .reason_code,
+        ReasonCode::UNAUTHORIZED_APPROVER
+    );
+
+    let owner_approved: ApiResult<RequestStatus> = update_call(
+        &pic,
+        canister_id,
+        owner,
+        "submit_request_approval",
+        encode_args((submit.request_id, ApprovalDecision::Approve))
+            .expect("approval args should encode"),
+    );
+    assert_eq!(
+        owner_approved.expect("wallet owner should approve default owner approval"),
+        RequestStatus::Approved
+    );
+}
+
+#[test]
+fn unbound_x402_request_defaults_to_owner_approval() {
+    let controller = principal(42);
+    let agent_principal = principal(1);
+    let owner = agent_principal;
+    let configured_approver = principal(9);
+    let (pic, canister_id) = setup_canister(vec![configured_approver], controller);
+
+    let _agent = register_agent(&pic, canister_id, controller, agent_principal);
+    let wallet = register_user_and_create_wallet(
+        &pic,
+        canister_id,
+        agent_principal,
+        agent_principal,
+        "agent-wallet",
+    );
+
+    let submit: ApiResult<backend::api::dto::SubmitAgentWalletRequestResponse> = update_call(
+        &pic,
+        canister_id,
+        agent_principal,
+        "submit_x402_payment_request",
+        encode_one(SubmitX402PaymentRequestInput {
+            wallet_id: wallet.wallet_id,
+            resource_origin: "https://api.example.com".to_string(),
+            payment_required_header: r#"{"x402Version":2,"accepts":[{"scheme":"exact","network":"eip155:8453","amount":"100","asset":"0xA0b86991c6218b36c1d19d4a2e9eb0ce3606eb48","payTo":"0x1111111111111111111111111111111111111111","maxTimeoutSeconds":30}]}"#.to_string(),
+            facilitator_url: "https://facilitator.example".to_string(),
+            explanation: "unbound x402 defaults to owner approval".to_string(),
+            dedup_key: Some("binding-unbound-x402".to_string()),
+        })
+        .expect("submit x402 input should encode"),
+    );
+
+    let submit = submit.expect("unbound x402 should default to owner approval");
+    assert_eq!(submit.status, RequestStatus::PendingApproval);
+    assert_eq!(submit.policy_decision, PolicyDecision::Escalate);
+    assert_eq!(
+        submit.policy_explain.reason_code,
+        ReasonCode::POLICY_DEFAULT_OWNER_APPROVAL
+    );
+    assert!(submit.policy_explain.evaluated_policies.is_empty());
+
+    let configured_approver_result: ApiResult<RequestStatus> = update_call(
+        &pic,
+        canister_id,
+        configured_approver,
+        "submit_request_approval",
+        encode_args((submit.request_id.clone(), ApprovalDecision::Approve))
+            .expect("approval args should encode"),
+    );
+    assert_eq!(
+        configured_approver_result
+            .expect_err("configured approver must not approve default x402 owner approval")
+            .reason_code,
+        ReasonCode::UNAUTHORIZED_APPROVER
+    );
+
+    let owner_approved: ApiResult<RequestStatus> = update_call(
+        &pic,
+        canister_id,
+        owner,
+        "submit_request_approval",
+        encode_args((submit.request_id, ApprovalDecision::Approve))
+            .expect("approval args should encode"),
+    );
+    assert_eq!(
+        owner_approved.expect("wallet owner should approve default x402 owner approval"),
+        RequestStatus::Approved
     );
 }
 
@@ -61,7 +159,7 @@ fn unbound_agent_is_rejected_fail_closed() {
 fn multi_policy_ordering_evaluates_in_binding_order() {
     let controller = principal(42);
     let agent_principal = principal(1);
-    let owner = principal(7);
+    let owner = agent_principal;
     let (pic, canister_id) = setup_canister(vec![principal(9)], controller);
 
     let allow_policy = create_policy(
@@ -79,7 +177,7 @@ fn multi_policy_ordering_evaluates_in_binding_order() {
         deny_transfer_to_spec("0x9999999999999999999999999999999999999999"),
     );
 
-    let agent = register_agent(&pic, canister_id, controller, agent_principal);
+    let _agent = register_agent(&pic, canister_id, controller, agent_principal);
     let wallet = register_user_and_create_wallet(
         &pic,
         canister_id,
@@ -87,11 +185,11 @@ fn multi_policy_ordering_evaluates_in_binding_order() {
         agent_principal,
         "agent-wallet",
     );
-    let _binding = bind_agent_policy(
+    let _binding = bind_wallet_policy(
         &pic,
         canister_id,
-        controller,
-        &agent.agent_id,
+        agent_principal,
+        &wallet.wallet_id,
         vec![allow_policy.clone(), deny_policy.clone()],
     );
 
@@ -125,7 +223,7 @@ fn multi_policy_ordering_evaluates_in_binding_order() {
 fn inactive_policy_cannot_be_bound_or_evaluated() {
     let controller = principal(42);
     let agent_principal = principal(1);
-    let owner = principal(7);
+    let owner = agent_principal;
     let (pic, canister_id) = setup_canister(vec![principal(9)], controller);
 
     let policy_id = create_policy(
@@ -135,7 +233,7 @@ fn inactive_policy_cannot_be_bound_or_evaluated() {
         owner,
         allow_transfer_spec(100, false),
     );
-    let agent = register_agent(&pic, canister_id, controller, agent_principal);
+    let _agent = register_agent(&pic, canister_id, controller, agent_principal);
     let wallet = register_user_and_create_wallet(
         &pic,
         canister_id,
@@ -155,13 +253,13 @@ fn inactive_policy_cannot_be_bound_or_evaluated() {
         .expect("deactivate input should encode"),
     );
 
-    let bind_inactive: ApiResult<backend::domain::policy::AgentPolicyBinding> = update_call(
+    let bind_inactive: ApiResult<backend::domain::policy::WalletPolicyBinding> = update_call(
         &pic,
         canister_id,
-        controller,
-        "set_agent_policy_binding",
-        encode_one(backend::api::dto::SetAgentPolicyBindingInput {
-            agent_id: agent.agent_id.clone(),
+        agent_principal,
+        "set_wallet_policy_binding",
+        encode_one(backend::api::dto::SetWalletPolicyBindingInput {
+            wallet_id: wallet.wallet_id.clone(),
             policy_ids: vec![policy_id.clone()],
         })
         .expect("binding input should encode"),
@@ -183,11 +281,11 @@ fn inactive_policy_cannot_be_bound_or_evaluated() {
         .expect("activate input should encode"),
     );
 
-    let _binding = bind_agent_policy(
+    let _binding = bind_wallet_policy(
         &pic,
         canister_id,
-        controller,
-        &agent.agent_id,
+        agent_principal,
+        &wallet.wallet_id,
         vec![policy_id.clone()],
     );
 
@@ -220,11 +318,11 @@ fn inactive_policy_cannot_be_bound_or_evaluated() {
 }
 
 #[test]
-fn legacy_agent_policy_binding_input_populates_authoritative_binding_map() {
+fn legacy_agent_policy_binding_input_requires_explicit_wallet_binding() {
     let controller = principal(42);
     let approver = principal(9);
     let agent_principal = principal(1);
-    let owner = principal(7);
+    let owner = agent_principal;
     let (pic, canister_id) = setup_canister(vec![approver], controller);
 
     let policy_id = create_policy(
@@ -262,15 +360,37 @@ fn legacy_agent_policy_binding_input_populates_authoritative_binding_map() {
         "legacy per-agent policy field should no longer be authoritative"
     );
 
-    let binding: ApiResult<backend::domain::policy::AgentPolicyBinding> = query_call(
+    let binding: ApiResult<backend::domain::policy::WalletPolicyBinding> = query_call(
         &pic,
         canister_id,
-        controller,
-        "get_agent_policy_binding",
-        encode_one(created.agent.agent_id.clone()).expect("agent id should encode"),
+        agent_principal,
+        "get_wallet_policy_binding",
+        encode_one(wallet.wallet_id.clone()).expect("wallet id should encode"),
     );
-    let binding = binding.expect("authoritative binding should be created");
-    assert_eq!(binding.policy_ids, vec![policy_id.clone()]);
+    assert_eq!(
+        binding
+            .expect_err("wallet binding should not be created from legacy agent field")
+            .reason_code,
+        format!("policy_binding_not_found::{}", wallet.wallet_id)
+    );
+
+    let explicit_binding: ApiResult<backend::domain::policy::WalletPolicyBinding> = update_call(
+        &pic,
+        canister_id,
+        agent_principal,
+        "set_wallet_policy_binding",
+        encode_one(backend::api::dto::SetWalletPolicyBindingInput {
+            wallet_id: wallet.wallet_id.clone(),
+            policy_ids: vec![policy_id.clone()],
+        })
+        .expect("binding input should encode"),
+    );
+    assert_eq!(
+        explicit_binding
+            .expect("explicit wallet binding should succeed")
+            .policy_ids,
+        vec![policy_id.clone()]
+    );
 
     let submit: ApiResult<backend::api::dto::SubmitAgentWalletRequestResponse> = update_call(
         &pic,

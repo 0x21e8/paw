@@ -11,7 +11,7 @@ use backend::domain::policy::{
 use backend::domain::request::RequestStatus;
 use candid::encode_one;
 use support::{
-    bind_agent_policy, create_policy, principal, register_agent, register_user_and_create_wallet,
+    bind_wallet_policy, create_policy, principal, register_agent, register_user_and_create_wallet,
     setup_canister, transfer_intent, update_call,
 };
 
@@ -45,8 +45,8 @@ fn policy_with_window(limit: u128) -> PolicySpec {
 fn window_limit_blocks_then_releases_after_terminal_failure() {
     let controller = principal(42);
     let approver = principal(9);
-    let owner = principal(7);
     let agent_principal = principal(1);
+    let owner = agent_principal;
     let (pic, canister_id) = setup_canister(vec![approver], controller);
 
     let policy_id = create_policy(
@@ -56,7 +56,7 @@ fn window_limit_blocks_then_releases_after_terminal_failure() {
         owner,
         policy_with_window(100),
     );
-    let agent = register_agent(&pic, canister_id, controller, agent_principal);
+    let _agent = register_agent(&pic, canister_id, controller, agent_principal);
     let wallet = register_user_and_create_wallet(
         &pic,
         canister_id,
@@ -64,11 +64,11 @@ fn window_limit_blocks_then_releases_after_terminal_failure() {
         agent_principal,
         "agent-wallet",
     );
-    let _binding = bind_agent_policy(
+    let _binding = bind_wallet_policy(
         &pic,
         canister_id,
-        controller,
-        &agent.agent_id,
+        agent_principal,
+        &wallet.wallet_id,
         vec![policy_id],
     );
 
@@ -140,8 +140,8 @@ fn window_limit_blocks_then_releases_after_terminal_failure() {
 fn settled_amounts_remain_counted_within_window() {
     let controller = principal(42);
     let approver = principal(9);
-    let owner = principal(7);
     let agent_principal = principal(1);
+    let owner = agent_principal;
     let (pic, canister_id) = setup_canister(vec![approver], controller);
 
     let policy_id = create_policy(
@@ -151,7 +151,7 @@ fn settled_amounts_remain_counted_within_window() {
         owner,
         policy_with_window(100),
     );
-    let agent = register_agent(&pic, canister_id, controller, agent_principal);
+    let _agent = register_agent(&pic, canister_id, controller, agent_principal);
     let wallet = register_user_and_create_wallet(
         &pic,
         canister_id,
@@ -159,11 +159,11 @@ fn settled_amounts_remain_counted_within_window() {
         agent_principal,
         "agent-wallet",
     );
-    let _binding = bind_agent_policy(
+    let _binding = bind_wallet_policy(
         &pic,
         canister_id,
-        controller,
-        &agent.agent_id,
+        agent_principal,
+        &wallet.wallet_id,
         vec![policy_id],
     );
 

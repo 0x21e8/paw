@@ -9,8 +9,8 @@ use backend::domain::execution::GetSignedPayloadResponse;
 use backend::domain::request::RequestStatus;
 use candid::{encode_args, encode_one};
 use support::{
-    allow_transfer_spec, bind_agent_policy, create_policy, link_wallet_agent_via_invite, principal,
-    query_call, setup_canister_with_config, transfer_intent, update_call,
+    allow_transfer_spec, bind_wallet_policy, create_policy, link_wallet_agent_via_invite,
+    principal, query_call, setup_canister_with_config, transfer_intent, update_call,
 };
 
 #[test]
@@ -82,7 +82,7 @@ fn cross_tenant_request_actions_are_rejected_for_non_owner_even_if_they_own_anot
     let owner_wallet = owner_wallet
         .expect("owner wallet creation should succeed")
         .wallet;
-    let claimed_owner_wallet = link_wallet_agent_via_invite(
+    let _claimed_owner_wallet = link_wallet_agent_via_invite(
         &pic,
         canister_id,
         owner,
@@ -90,11 +90,11 @@ fn cross_tenant_request_actions_are_rejected_for_non_owner_even_if_they_own_anot
         &owner_wallet.wallet_id,
         1_000_000,
     );
-    let _owner_binding = bind_agent_policy(
+    let _owner_binding = bind_wallet_policy(
         &pic,
         canister_id,
-        controller,
-        &claimed_owner_wallet.agent.agent_id,
+        owner,
+        &owner_wallet.wallet_id,
         vec![owner_policy],
     );
 

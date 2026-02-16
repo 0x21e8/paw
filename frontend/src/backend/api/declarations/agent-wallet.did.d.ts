@@ -26,11 +26,6 @@ export interface AgentInviteView {
   'expires_at_ns' : bigint,
   'wallet_id' : [] | [string],
 }
-export interface AgentPolicyBinding {
-  'policy_ids' : Array<string>,
-  'updated_at_ns' : bigint,
-  'agent_id' : string,
-}
 export interface AgentRecord {
   'status' : AgentStatus,
   'principal' : Principal,
@@ -378,19 +373,19 @@ export type Result_10 = { 'Ok' : CreateWalletResponse } |
   { 'Err' : ApiError };
 export type Result_11 = { 'Ok' : GetAgentResponse } |
   { 'Err' : ApiError };
-export type Result_12 = { 'Ok' : AgentPolicyBinding } |
+export type Result_12 = { 'Ok' : GetInviteResponse } |
   { 'Err' : ApiError };
-export type Result_13 = { 'Ok' : GetInviteResponse } |
+export type Result_13 = { 'Ok' : GetMyUserResponse } |
   { 'Err' : ApiError };
-export type Result_14 = { 'Ok' : GetMyUserResponse } |
+export type Result_14 = { 'Ok' : PolicyVersionRecord } |
   { 'Err' : ApiError };
-export type Result_15 = { 'Ok' : PolicyVersionRecord } |
+export type Result_15 = { 'Ok' : GetRequestResponse } |
   { 'Err' : ApiError };
-export type Result_16 = { 'Ok' : GetRequestResponse } |
+export type Result_16 = { 'Ok' : GetSignedPayloadResponse } |
   { 'Err' : ApiError };
-export type Result_17 = { 'Ok' : GetSignedPayloadResponse } |
+export type Result_17 = { 'Ok' : GetWalletResponse } |
   { 'Err' : ApiError };
-export type Result_18 = { 'Ok' : GetWalletResponse } |
+export type Result_18 = { 'Ok' : WalletPolicyBinding } |
   { 'Err' : ApiError };
 export type Result_19 = { 'Ok' : ListInvitesResponse } |
   { 'Err' : ApiError };
@@ -447,9 +442,9 @@ export interface RuntimeConfigInput {
   'dedup_retention_ns' : [] | [bigint],
   'read_apis_public' : [] | [boolean],
 }
-export interface SetAgentPolicyBindingInput {
+export interface SetWalletPolicyBindingInput {
   'policy_ids' : Array<string>,
-  'agent_id' : string,
+  'wallet_id' : string,
 }
 export interface SignedPayload {
   'canonical_payload' : string,
@@ -522,6 +517,11 @@ export interface UserSignupInviteView {
   'created_at_ns' : bigint,
   'expires_at_ns' : [] | [bigint],
 }
+export interface WalletPolicyBinding {
+  'policy_ids' : Array<string>,
+  'updated_at_ns' : bigint,
+  'wallet_id' : string,
+}
 export interface X402Capability { 'scheme' : string, 'network' : string }
 export interface X402CapabilityInput { 'scheme' : string, 'network' : string }
 export interface X402PaymentContext {
@@ -566,15 +566,15 @@ export interface _SERVICE {
   'create_wallet' : ActorMethod<[CreateWalletInput], Result_10>,
   'deactivate_policy' : ActorMethod<[UpdatePolicyLifecycleInput], Result_1>,
   'get_agent' : ActorMethod<[string], Result_11>,
-  'get_agent_policy_binding' : ActorMethod<[string], Result_12>,
-  'get_invite' : ActorMethod<[string], Result_13>,
-  'get_my_user' : ActorMethod<[], Result_14>,
+  'get_invite' : ActorMethod<[string], Result_12>,
+  'get_my_user' : ActorMethod<[], Result_13>,
   'get_policy' : ActorMethod<[string], Result_1>,
-  'get_policy_version' : ActorMethod<[string, [] | [bigint]], Result_15>,
-  'get_request' : ActorMethod<[string, [] | [PaginationInput]], Result_16>,
-  'get_signed_payload' : ActorMethod<[string], Result_17>,
+  'get_policy_version' : ActorMethod<[string, [] | [bigint]], Result_14>,
+  'get_request' : ActorMethod<[string, [] | [PaginationInput]], Result_15>,
+  'get_signed_payload' : ActorMethod<[string], Result_16>,
   'get_signup_policy' : ActorMethod<[], SignupPolicyResponse>,
-  'get_wallet' : ActorMethod<[string], Result_18>,
+  'get_wallet' : ActorMethod<[string], Result_17>,
+  'get_wallet_policy_binding' : ActorMethod<[string], Result_18>,
   'list_my_agent_invites' : ActorMethod<
     [[] | [InviteStatus], [] | [PaginationInput]],
     Result_19
@@ -615,9 +615,9 @@ export interface _SERVICE {
   'revoke_agent' : ActorMethod<[string], Result>,
   'revoke_agent_invite' : ActorMethod<[string], Result_23>,
   'revoke_user_signup_invite_code' : ActorMethod<[string], Result_23>,
-  'set_agent_policy_binding' : ActorMethod<
-    [SetAgentPolicyBindingInput],
-    Result_12
+  'set_wallet_policy_binding' : ActorMethod<
+    [SetWalletPolicyBindingInput],
+    Result_18
   >,
   'simulate_policy_decision' : ActorMethod<
     [SimulatePolicyDecisionInput],

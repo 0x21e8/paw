@@ -22,7 +22,7 @@ use backend::domain::x402::X402Capability;
 use candid::{encode_args, encode_one, Principal};
 use pocket_ic::PocketIc;
 use support::{
-    allow_transfer_spec, bind_agent_policy, create_policy, deny_transfer_to_spec, principal,
+    allow_transfer_spec, bind_wallet_policy, create_policy, deny_transfer_to_spec, principal,
     query_call, register_agent, register_user_and_create_wallet, setup_canister_with_config,
     transfer_intent, update_call,
 };
@@ -38,7 +38,6 @@ struct E2eEnv {
     canister_id: Principal,
     controller: Principal,
     approver: Principal,
-    owner: Principal,
     agent: Principal,
     attacker: Principal,
 }
@@ -51,7 +50,6 @@ impl E2eEnv {
     fn new_with_config(config: Option<RuntimeConfigInput>) -> Self {
         let controller = principal(42);
         let approver = principal(9);
-        let owner = principal(7);
         let agent = principal(1);
         let attacker = principal(88);
         let mut runtime_config = config.unwrap_or_default();
@@ -66,27 +64,27 @@ impl E2eEnv {
             canister_id,
             controller,
             approver,
-            owner,
             agent,
             attacker,
         }
     }
 
     fn register_agent_with_policies(&self, policy_ids: Vec<String>) {
-        let agent_record = register_agent(&self.pic, self.canister_id, self.controller, self.agent);
-        let _binding = bind_agent_policy(
-            &self.pic,
-            self.canister_id,
-            self.controller,
-            &agent_record.agent_id,
-            policy_ids,
-        );
-        let _wallet = register_user_and_create_wallet(
+        let _agent_record =
+            register_agent(&self.pic, self.canister_id, self.controller, self.agent);
+        let wallet = register_user_and_create_wallet(
             &self.pic,
             self.canister_id,
             self.agent,
             self.agent,
             "agent-wallet",
+        );
+        let _binding = bind_wallet_policy(
+            &self.pic,
+            self.canister_id,
+            self.agent,
+            &wallet.wallet_id,
+            policy_ids,
         );
     }
 
@@ -95,7 +93,7 @@ impl E2eEnv {
             &self.pic,
             self.canister_id,
             self.controller,
-            self.owner,
+            self.agent,
             allow_transfer_spec(1_000, false),
         );
         self.register_agent_with_policies(vec![policy_id]);
@@ -106,7 +104,7 @@ impl E2eEnv {
             &self.pic,
             self.canister_id,
             self.controller,
-            self.owner,
+            self.agent,
             allow_transfer_spec(1_000, true),
         );
         self.register_agent_with_policies(vec![policy_id]);
@@ -672,14 +670,14 @@ fn e2e_v3_x402_policy_deny_pay_to() {
         &env.pic,
         env.canister_id,
         env.controller,
-        env.owner,
+        env.agent,
         allow_transfer_spec(1_000, false),
     );
     let deny_policy_id = create_policy(
         &env.pic,
         env.canister_id,
         env.controller,
-        env.owner,
+        env.agent,
         deny_transfer_to_spec(deny_to),
     );
     env.register_agent_with_policies(vec![allow_policy_id, deny_policy_id.clone()]);
@@ -709,7 +707,7 @@ fn e2e_v3_x402_policy_reads_x402_context_fields() {
         &env.pic,
         env.canister_id,
         env.controller,
-        env.owner,
+        env.agent,
         PolicySpec {
             rules: vec![PolicyRule {
                 id: "allow_x402_route".to_string(),

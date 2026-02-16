@@ -190,5 +190,6 @@ export class AgentWallet {
 
 export * from "./errors.js";
 export * from "./types.js";
+export * from "./policy-authoring.js";
 export { AgentWalletCanisterClient } from "./canister-client.js";
 export { createMcpToolServer } from "./adapters/mcp.js";

@@ -7,13 +7,13 @@ use std::sync::OnceLock;
 use backend::api::dto::{
     ApiResult, ClaimAgentInviteInput, CreateAgentInput, CreateAgentInviteInput, CreatePolicyInput,
     CreatePolicyResponse, CreateWalletInput, CreateWalletResponse, InitArgs, RegisterUserInput,
-    RegisterUserResponse, SetAgentPolicyBindingInput,
+    RegisterUserResponse, SetWalletPolicyBindingInput,
 };
 use backend::config::RuntimeConfigInput;
 use backend::domain::agent::{AgentRecord, AgentWallet};
 use backend::domain::policy::{
-    AgentPolicyBinding, ChainType, ConditionOperator, ConditionValue, FieldSource, PolicyAction,
-    PolicyCondition, PolicyRule, PolicySpec,
+    ChainType, ConditionOperator, ConditionValue, FieldSource, PolicyAction, PolicyCondition,
+    PolicyRule, PolicySpec, WalletPolicyBinding,
 };
 use backend::domain::request::{EvmIntent, RequestIntent};
 use candid::{decode_one, encode_one, Principal};
@@ -241,20 +241,20 @@ pub fn register_agent(
     create.expect("agent registration should succeed").agent
 }
 
-pub fn bind_agent_policy(
+pub fn bind_wallet_policy(
     pic: &PocketIc,
     canister_id: Principal,
-    controller: Principal,
-    agent_id: &str,
+    wallet_owner: Principal,
+    wallet_id: &str,
     policy_ids: Vec<String>,
-) -> AgentPolicyBinding {
-    let binding: ApiResult<AgentPolicyBinding> = update_call(
+) -> WalletPolicyBinding {
+    let binding: ApiResult<WalletPolicyBinding> = update_call(
         pic,
         canister_id,
-        controller,
-        "set_agent_policy_binding",
-        encode_one(SetAgentPolicyBindingInput {
-            agent_id: agent_id.to_string(),
+        wallet_owner,
+        "set_wallet_policy_binding",
+        encode_one(SetWalletPolicyBindingInput {
+            wallet_id: wallet_id.to_string(),
             policy_ids,
         })
         .expect("binding input should encode"),

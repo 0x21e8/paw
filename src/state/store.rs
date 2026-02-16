@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 
 use candid::{decode_one, encode_one, CandidType, Principal};
 use ic_stable_structures::memory_manager::{MemoryId, MemoryManager, VirtualMemory};
@@ -16,8 +17,8 @@ use crate::domain::agent::{
 };
 use crate::domain::audit::AuditEvent;
 use crate::domain::policy::{
-    AgentPolicyBinding, ChainType, PolicyChangeRequestRecord, PolicyHead, PolicyLifecycleStatus,
-    PolicySpec, PolicyVersionRecord, SpendWindowAggregate,
+    ChainType, PolicyChangeRequestRecord, PolicyHead, PolicyLifecycleStatus, PolicySpec,
+    PolicyVersionRecord, SpendWindowAggregate, WalletPolicyBinding,
 };
 use crate::domain::request::AgentWalletRequest;
 use crate::state::ids::{
@@ -65,9 +66,10 @@ const MEMORY_ID_POLICY_COUNTERS_V2: MemoryId = MemoryId::new(34);
 const MEMORY_ID_SPEND_WINDOWS_V2: MemoryId = MemoryId::new(35);
 const MEMORY_ID_RUNTIME_CONFIG: MemoryId = MemoryId::new(36);
 const MEMORY_ID_SCHEMA_VERSION: MemoryId = MemoryId::new(37);
+const MEMORY_ID_WALLET_POLICY_BINDINGS_V3: MemoryId = MemoryId::new(38);
 
 const SCHEMA_VERSION_INITIAL: u32 = 1;
-const CURRENT_SCHEMA_VERSION: u32 = 2;
+const CURRENT_SCHEMA_VERSION: u32 = 3;
 
 #[derive(CandidType, Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 struct AuditTrail {
@@ -93,6 +95,13 @@ struct ReplayIndexEntry {
 struct AgentUsageWindow {
     window_start_ns: u64,
     request_count: u32,
+}
+
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+struct LegacyAgentPolicyBinding {
+    agent_id: String,
+    policy_ids: Vec<String>,
+    updated_at_ns: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -279,17 +288,33 @@ impl Storable for PolicyVersionRecord {
     const BOUND: Bound = Bound::Unbounded;
 }
 
-impl Storable for AgentPolicyBinding {
+impl Storable for LegacyAgentPolicyBinding {
     fn to_bytes(&self) -> Cow<'_, [u8]> {
-        Cow::Owned(encode_one(self).expect("failed to encode AgentPolicyBinding"))
+        Cow::Owned(encode_one(self).expect("failed to encode LegacyAgentPolicyBinding"))
     }
 
     fn into_bytes(self) -> Vec<u8> {
-        encode_one(self).expect("failed to encode AgentPolicyBinding")
+        encode_one(self).expect("failed to encode LegacyAgentPolicyBinding")
     }
 
     fn from_bytes(bytes: Cow<[u8]>) -> Self {
-        decode_one(bytes.as_ref()).expect("failed to decode AgentPolicyBinding")
+        decode_one(bytes.as_ref()).expect("failed to decode LegacyAgentPolicyBinding")
+    }
+
+    const BOUND: Bound = Bound::Unbounded;
+}
+
+impl Storable for WalletPolicyBinding {
+    fn to_bytes(&self) -> Cow<'_, [u8]> {
+        Cow::Owned(encode_one(self).expect("failed to encode WalletPolicyBinding"))
+    }
+
+    fn into_bytes(self) -> Vec<u8> {
+        encode_one(self).expect("failed to encode WalletPolicyBinding")
+    }
+
+    fn from_bytes(bytes: Cow<[u8]>) -> Self {
+        decode_one(bytes.as_ref()).expect("failed to decode WalletPolicyBinding")
     }
 
     const BOUND: Bound = Bound::Unbounded;
@@ -491,8 +516,12 @@ thread_local! {
         StableBTreeMap::init(memory(MEMORY_ID_POLICY_CHANGES_V2))
     );
 
-    static AGENT_POLICY_BINDINGS_V2: RefCell<StableBTreeMap<String, AgentPolicyBinding, Memory>> = RefCell::new(
+    static AGENT_POLICY_BINDINGS_V2: RefCell<StableBTreeMap<String, LegacyAgentPolicyBinding, Memory>> = RefCell::new(
         StableBTreeMap::init(memory(MEMORY_ID_AGENT_POLICY_BINDINGS_V2))
+    );
+
+    static WALLET_POLICY_BINDINGS_V3: RefCell<StableBTreeMap<String, WalletPolicyBinding, Memory>> = RefCell::new(
+        StableBTreeMap::init(memory(MEMORY_ID_WALLET_POLICY_BINDINGS_V3))
     );
 
     static POLICY_COUNTERS_V2: RefCell<StableBTreeMap<String, u64, Memory>> = RefCell::new(
@@ -558,6 +587,10 @@ fn migrate_schema(version: u32) -> Result<u32, String> {
             migrate_legacy_policy_binding_to_authoritative_map();
             Ok(2)
         }
+        2 => {
+            migrate_agent_policy_bindings_to_wallet_policy_bindings();
+            Ok(3)
+        }
         _ => Err(format!(
             "unsupported schema migration from version {version}"
         )),
@@ -575,8 +608,8 @@ fn migrate_legacy_policy_binding_to_authoritative_map() {
             continue;
         };
 
-        if get_agent_policy_binding(&agent.agent_id).is_none() {
-            set_agent_policy_binding(AgentPolicyBinding {
+        if get_agent_policy_binding_v2(&agent.agent_id).is_none() {
+            set_agent_policy_binding_v2(LegacyAgentPolicyBinding {
                 agent_id: agent.agent_id.clone(),
                 policy_ids: vec![legacy_policy_id],
                 updated_at_ns: agent.updated_at_ns,
@@ -585,6 +618,38 @@ fn migrate_legacy_policy_binding_to_authoritative_map() {
 
         agent.policy_binding = None;
         update_agent(agent);
+    }
+}
+
+fn migrate_agent_policy_bindings_to_wallet_policy_bindings() {
+    let mut merged_by_wallet: BTreeMap<String, (Vec<String>, u64)> = BTreeMap::new();
+
+    for binding in list_agent_policy_bindings_v2() {
+        let Some(agent) = get_agent(&binding.agent_id) else {
+            continue;
+        };
+        let Some(wallet) = get_wallet_by_agent_principal(&agent.principal) else {
+            continue;
+        };
+
+        let entry = merged_by_wallet
+            .entry(wallet.wallet_id)
+            .or_insert_with(|| (Vec::new(), 0));
+        entry.0.extend(binding.policy_ids);
+        entry.1 = entry.1.max(binding.updated_at_ns);
+    }
+
+    for (wallet_id, (mut policy_ids, updated_at_ns)) in merged_by_wallet {
+        if get_wallet_policy_binding(&wallet_id).is_some() {
+            continue;
+        }
+        policy_ids.sort();
+        policy_ids.dedup();
+        set_wallet_policy_binding(WalletPolicyBinding {
+            wallet_id,
+            policy_ids,
+            updated_at_ns,
+        });
     }
 }
 
@@ -1099,7 +1164,7 @@ pub fn list_policy_change_requests() -> Vec<PolicyChangeRequestRecord> {
     })
 }
 
-pub fn set_agent_policy_binding(binding: AgentPolicyBinding) {
+fn set_agent_policy_binding_v2(binding: LegacyAgentPolicyBinding) {
     AGENT_POLICY_BINDINGS_V2.with(|bindings| {
         bindings
             .borrow_mut()
@@ -1107,12 +1172,34 @@ pub fn set_agent_policy_binding(binding: AgentPolicyBinding) {
     });
 }
 
-pub fn get_agent_policy_binding(agent_id: &str) -> Option<AgentPolicyBinding> {
+fn get_agent_policy_binding_v2(agent_id: &str) -> Option<LegacyAgentPolicyBinding> {
     AGENT_POLICY_BINDINGS_V2.with(|bindings| bindings.borrow().get(&agent_id.to_string()))
 }
 
-pub fn list_agent_policy_bindings() -> Vec<AgentPolicyBinding> {
+fn list_agent_policy_bindings_v2() -> Vec<LegacyAgentPolicyBinding> {
     AGENT_POLICY_BINDINGS_V2.with(|bindings| {
+        bindings
+            .borrow()
+            .iter()
+            .map(|entry| entry.value().clone())
+            .collect()
+    })
+}
+
+pub fn set_wallet_policy_binding(binding: WalletPolicyBinding) {
+    WALLET_POLICY_BINDINGS_V3.with(|bindings| {
+        bindings
+            .borrow_mut()
+            .insert(binding.wallet_id.clone(), binding);
+    });
+}
+
+pub fn get_wallet_policy_binding(wallet_id: &str) -> Option<WalletPolicyBinding> {
+    WALLET_POLICY_BINDINGS_V3.with(|bindings| bindings.borrow().get(&wallet_id.to_string()))
+}
+
+pub fn list_wallet_policy_bindings() -> Vec<WalletPolicyBinding> {
+    WALLET_POLICY_BINDINGS_V3.with(|bindings| {
         bindings
             .borrow()
             .iter()
@@ -1490,6 +1577,7 @@ pub fn reset_for_tests(approvers: Vec<Principal>) {
     POLICY_VERSIONS_V2.with(|versions| versions.borrow_mut().clear_new());
     POLICY_CHANGES_V2.with(|changes| changes.borrow_mut().clear_new());
     AGENT_POLICY_BINDINGS_V2.with(|bindings| bindings.borrow_mut().clear_new());
+    WALLET_POLICY_BINDINGS_V3.with(|bindings| bindings.borrow_mut().clear_new());
     POLICY_COUNTERS_V2.with(|counters| counters.borrow_mut().clear_new());
     SPEND_WINDOWS_V2.with(|windows| windows.borrow_mut().clear_new());
 
@@ -1573,23 +1661,23 @@ mod tests {
     use crate::domain::agent::{AgentRecord, AgentStatus};
     use crate::domain::audit::{AuditEvent, AuditEventType};
     use crate::domain::policy::{
-        AgentPolicyBinding, ChainType, PolicyChangeStatus, PolicyHead, PolicyLifecycleStatus,
-        PolicySpec, PolicyVersionRecord,
+        ChainType, PolicyChangeStatus, PolicyDecision, PolicyExplain, PolicyHead,
+        PolicyLifecycleStatus, PolicySpec, PolicyVersionRecord, WalletPolicyBinding,
     };
-    use crate::domain::policy::{PolicyDecision, PolicyExplain};
     use crate::domain::request::{AgentWalletRequest, EvmIntent, RequestIntent, RequestStatus};
 
     use super::{
         append_audit_event, current_schema_version, enforce_wallet_rate_limit,
-        ensure_schema_version, find_request_by_dedup_key, get_agent, get_agent_policy_binding,
-        get_audit_events_paginated, get_policy_head, get_policy_version, has_x402_nonce,
+        ensure_schema_version, find_request_by_dedup_key, get_agent, get_audit_events_paginated,
+        get_policy_head, get_policy_version, get_wallet_policy_binding, has_x402_nonce,
         has_x402_result_submission, insert_agent, insert_dedup_key, insert_pending_approval,
         insert_policy_change_request, insert_policy_head, insert_policy_version, insert_request,
-        list_pending_invite_ids, list_policy_change_requests, next_agent_id, next_invite_id,
-        next_policy_change_id, next_policy_id, next_request_id, next_signup_invite_id,
-        next_user_id, next_wallet_id, pending_approval_ids, policy_version_key, record_tx_hash,
-        record_x402_nonce, record_x402_result_submission, remove_pending_approval, reset_for_tests,
-        schema_version, set_agent_policy_binding, set_runtime_config, set_schema_version_for_tests,
+        insert_wallet, list_pending_invite_ids, list_policy_change_requests, next_agent_id,
+        next_invite_id, next_policy_change_id, next_policy_id, next_request_id,
+        next_signup_invite_id, next_user_id, next_wallet_id, pending_approval_ids,
+        policy_version_key, record_tx_hash, record_x402_nonce, record_x402_result_submission,
+        remove_pending_approval, reset_for_tests, schema_version, set_runtime_config,
+        set_schema_version_for_tests, set_wallet_policy_binding,
     };
 
     fn principal(seed: u8) -> Principal {
@@ -1801,8 +1889,8 @@ mod tests {
     fn policy_binding_crud_is_deterministic() {
         reset_for_tests(vec![]);
 
-        let binding = AgentPolicyBinding {
-            agent_id: "agt-00000000000000000001".to_string(),
+        let binding = WalletPolicyBinding {
+            wallet_id: "wlt-00000000000000000001".to_string(),
             policy_ids: vec![
                 "pol-00000000000000000001".to_string(),
                 "pol-00000000000000000002".to_string(),
@@ -1810,10 +1898,10 @@ mod tests {
             updated_at_ns: 1,
         };
 
-        set_agent_policy_binding(binding.clone());
+        set_wallet_policy_binding(binding.clone());
 
         assert_eq!(
-            get_agent_policy_binding("agt-00000000000000000001"),
+            get_wallet_policy_binding("wlt-00000000000000000001"),
             Some(binding)
         );
     }
@@ -1868,10 +1956,12 @@ mod tests {
         set_schema_version_for_tests(1);
 
         let agent_id = next_agent_id();
+        let wallet_id = next_wallet_id();
+        let agent_principal = principal(55);
         let legacy_policy = "pol-00000000000000000077".to_string();
         let agent = AgentRecord {
             agent_id: agent_id.clone(),
-            principal: principal(55),
+            principal: agent_principal,
             label: "legacy".to_string(),
             metadata: None,
             status: AgentStatus::Active,
@@ -1882,6 +1972,17 @@ mod tests {
             updated_at_ns: 2,
         };
         insert_agent(agent);
+        insert_wallet(crate::domain::agent::AgentWallet {
+            wallet_id: wallet_id.clone(),
+            owner_principal: principal(77),
+            agent_principal: Some(agent_principal),
+            label: "wallet".to_string(),
+            metadata: None,
+            status: AgentStatus::Active,
+            evm_address: "0x0000000000000000000000000000000000000000".to_string(),
+            created_at_ns: 1,
+            updated_at_ns: 2,
+        });
 
         ensure_schema_version().expect("schema migration should succeed");
         assert_eq!(schema_version(), current_schema_version());
@@ -1889,7 +1990,7 @@ mod tests {
         let migrated_agent = get_agent(&agent_id).expect("agent should persist");
         assert_eq!(migrated_agent.policy_binding, None);
 
-        let binding = get_agent_policy_binding(&agent_id).expect("binding should be migrated");
+        let binding = get_wallet_policy_binding(&wallet_id).expect("binding should be migrated");
         assert_eq!(binding.policy_ids, vec![legacy_policy]);
         assert_eq!(binding.updated_at_ns, 2);
     }
@@ -1900,9 +2001,11 @@ mod tests {
         set_schema_version_for_tests(1);
 
         let agent_id = next_agent_id();
+        let wallet_id = next_wallet_id();
+        let agent_principal = principal(56);
         insert_agent(AgentRecord {
             agent_id: agent_id.clone(),
-            principal: principal(56),
+            principal: agent_principal,
             label: "legacy".to_string(),
             metadata: None,
             status: AgentStatus::Active,
@@ -1912,15 +2015,26 @@ mod tests {
             created_at_ns: 1,
             updated_at_ns: 3,
         });
-        set_agent_policy_binding(AgentPolicyBinding {
-            agent_id: agent_id.clone(),
+        insert_wallet(crate::domain::agent::AgentWallet {
+            wallet_id: wallet_id.clone(),
+            owner_principal: principal(78),
+            agent_principal: Some(agent_principal),
+            label: "wallet".to_string(),
+            metadata: None,
+            status: AgentStatus::Active,
+            evm_address: "0x0000000000000000000000000000000000000000".to_string(),
+            created_at_ns: 1,
+            updated_at_ns: 3,
+        });
+        set_wallet_policy_binding(WalletPolicyBinding {
+            wallet_id: wallet_id.clone(),
             policy_ids: vec!["pol-authoritative".to_string()],
             updated_at_ns: 4,
         });
 
         ensure_schema_version().expect("schema migration should succeed");
 
-        let binding = get_agent_policy_binding(&agent_id).expect("binding should exist");
+        let binding = get_wallet_policy_binding(&wallet_id).expect("binding should exist");
         assert_eq!(binding.policy_ids, vec!["pol-authoritative".to_string()]);
         assert_eq!(binding.updated_at_ns, 4);
 

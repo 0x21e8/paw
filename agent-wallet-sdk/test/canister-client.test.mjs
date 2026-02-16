@@ -121,3 +121,117 @@ test("getRequest unwraps option fields", async () => {
   assert.equal(result.request.terminalBlockNumber, 321n);
   assert.equal(result.request.dedupKey, undefined);
 });
+
+test("createPolicy normalizes policy head and version", async () => {
+  const client = new AgentWalletCanisterClient({
+    actor: {
+      async create_policy(input) {
+        assert.equal(input.chain_type.Evm, null);
+        return {
+          Ok: {
+            head: {
+              policy_id: "pol-1",
+              owner_id: "aaaaa-aa",
+              created_by: "aaaaa-aa",
+              created_by_delegated_agent: false,
+              chain_type: { Evm: null },
+              status: { Active: null },
+              active_version: 1n,
+              created_at_ns: 10n,
+              updated_at_ns: 10n
+            },
+            version: {
+              policy_id: "pol-1",
+              version: 1n,
+              spec: {
+                rules: [],
+                condition_sets: [],
+                aggregations: []
+              },
+              created_by: "aaaaa-aa",
+              created_by_delegated_agent: false,
+              created_at_ns: 10n
+            }
+          }
+        };
+      }
+    }
+  });
+
+  const created = await client.createPolicy({
+    ownerId: "aaaaa-aa",
+    spec: {
+      rules: [],
+      conditionSets: [],
+      aggregations: []
+    }
+  });
+
+  assert.equal(created.head.policyId, "pol-1");
+  assert.equal(created.head.status, "Active");
+  assert.equal(created.version.version, 1n);
+  assert.equal(created.version.spec.rules.length, 0);
+});
+
+test("setWalletPolicyBinding maps canister error", async () => {
+  const client = new AgentWalletCanisterClient({
+    actor: {
+      async set_wallet_policy_binding() {
+        return {
+          Err: {
+            reason_code: "unauthorized_wallet_owner",
+            message: "caller is not wallet owner"
+          }
+        };
+      }
+    }
+  });
+
+  await assert.rejects(
+    () =>
+      client.setWalletPolicyBinding({
+        walletId: "wlt-1",
+        policyIds: ["pol-1"]
+      }),
+    (error) => {
+      assert.ok(error instanceof CanisterError);
+      assert.equal(error.reasonCode, "unauthorized_wallet_owner");
+      return true;
+    }
+  );
+});
+
+test("simulatePolicyDecision normalizes explain payload", async () => {
+  const client = new AgentWalletCanisterClient({
+    actor: {
+      async simulate_policy_decision() {
+        return {
+          Ok: {
+            decision: { Escalate: null },
+            evaluated_policies: ["pol-1"],
+            failed_conditions: ["allow::tx.amount::lte"],
+            matched_rules: ["pol-1::allow"],
+            reason_code: "policy_escalate::allow_requires_approval"
+          }
+        };
+      }
+    }
+  });
+
+  const explain = await client.simulatePolicyDecision({
+    policyIds: ["pol-1"],
+    method: "eth_sendTransaction",
+    intent: {
+      method: "eth_sendTransaction",
+      chainId: 8453,
+      evm: {
+        kind: "Transfer",
+        to: "0x1111111111111111111111111111111111111111",
+        amount: "1"
+      }
+    }
+  });
+
+  assert.equal(explain.decision, "Escalate");
+  assert.deepEqual(explain.evaluatedPolicies, ["pol-1"]);
+});

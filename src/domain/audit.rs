@@ -30,6 +30,7 @@ pub struct ReasonCode;
 
 impl ReasonCode {
     pub const POLICY_DEFAULT_DENY: &'static str = "policy_default_deny";
+    pub const POLICY_DEFAULT_OWNER_APPROVAL: &'static str = "policy_default_owner_approval";
     pub const APPROVAL_APPROVED: &'static str = "approval_approved";
     pub const APPROVAL_REJECTED: &'static str = "approval_rejected";
     pub const UNAUTHORIZED_APPROVER: &'static str = "unauthorized_approver";

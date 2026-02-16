@@ -13,7 +13,7 @@ use backend::domain::request::RequestStatus;
 use candid::{encode_args, encode_one, Principal};
 use pocket_ic::{ErrorCode, PocketIc};
 use support::{
-    bind_agent_policy, create_policy, principal, query_call, register_agent,
+    bind_wallet_policy, create_policy, principal, query_call, register_agent,
     register_user_and_create_wallet, setup_canister, transfer_intent, update_call, wasm_module,
 };
 
@@ -73,8 +73,8 @@ fn upgrade_with_retry(pic: &PocketIc, canister_id: Principal, controller: Princi
 fn policy_binding_and_window_state_survive_upgrade() {
     let controller = principal(42);
     let approver = principal(9);
-    let owner = principal(7);
     let agent_principal = principal(1);
+    let owner = agent_principal;
     let (pic, canister_id) = setup_canister(vec![approver], controller);
 
     let policy_id = create_policy(
@@ -84,7 +84,7 @@ fn policy_binding_and_window_state_survive_upgrade() {
         owner,
         policy_with_window(100),
     );
-    let agent = register_agent(&pic, canister_id, controller, agent_principal);
+    let _agent = register_agent(&pic, canister_id, controller, agent_principal);
     let wallet = register_user_and_create_wallet(
         &pic,
         canister_id,
@@ -92,11 +92,11 @@ fn policy_binding_and_window_state_survive_upgrade() {
         agent_principal,
         "agent-wallet",
     );
-    let binding = bind_agent_policy(
+    let binding = bind_wallet_policy(
         &pic,
         canister_id,
-        controller,
-        &agent.agent_id,
+        agent_principal,
+        &wallet.wallet_id,
         vec![policy_id.clone()],
     );
 
@@ -143,12 +143,12 @@ fn policy_binding_and_window_state_survive_upgrade() {
     assert_eq!(version.version, 1);
     assert_eq!(version.spec.rules.len(), 1);
 
-    let persisted_binding: ApiResult<backend::domain::policy::AgentPolicyBinding> = query_call(
+    let persisted_binding: ApiResult<backend::domain::policy::WalletPolicyBinding> = query_call(
         &pic,
         canister_id,
         controller,
-        "get_agent_policy_binding",
-        encode_one(agent.agent_id.clone()).expect("agent id should encode"),
+        "get_wallet_policy_binding",
+        encode_one(wallet.wallet_id.clone()).expect("wallet id should encode"),
     );
     assert_eq!(
         persisted_binding
@@ -178,8 +178,8 @@ fn policy_binding_and_window_state_survive_upgrade() {
 fn upgrade_decode_failure_preserves_state_and_allows_recovery_upgrade() {
     let controller = principal(42);
     let approver = principal(9);
-    let owner = principal(7);
     let agent_principal = principal(1);
+    let owner = agent_principal;
     let (pic, canister_id) = setup_canister(vec![approver], controller);
 
     let policy_id = create_policy(
@@ -189,7 +189,7 @@ fn upgrade_decode_failure_preserves_state_and_allows_recovery_upgrade() {
         owner,
         policy_with_window(1_000),
     );
-    let agent = register_agent(&pic, canister_id, controller, agent_principal);
+    let _agent = register_agent(&pic, canister_id, controller, agent_principal);
     let wallet = register_user_and_create_wallet(
         &pic,
         canister_id,
@@ -197,11 +197,11 @@ fn upgrade_decode_failure_preserves_state_and_allows_recovery_upgrade() {
         agent_principal,
         "agent-wallet",
     );
-    let binding = bind_agent_policy(
+    let binding = bind_wallet_policy(
         &pic,
         canister_id,
-        controller,
-        &agent.agent_id,
+        agent_principal,
+        &wallet.wallet_id,
         vec![policy_id.clone()],
     );
 
@@ -211,7 +211,7 @@ fn upgrade_decode_failure_preserves_state_and_allows_recovery_upgrade() {
         agent_principal,
         "submit_agent_wallet_request",
         encode_one(SubmitAgentWalletRequestInput {
-            wallet_id: wallet.wallet_id,
+            wallet_id: wallet.wallet_id.clone(),
             intent: transfer_intent(50, "0x1111111111111111111111111111111111111111"),
             explanation: "pre-decode-fail-upgrade".to_string(),
             dedup_key: Some("upgrade-decode-fail-pre".to_string()),
@@ -243,12 +243,12 @@ fn upgrade_decode_failure_preserves_state_and_allows_recovery_upgrade() {
         "policy head should remain readable after failed upgrade"
     );
 
-    let binding_after_failure: ApiResult<backend::domain::policy::AgentPolicyBinding> = query_call(
+    let binding_after_failure: ApiResult<backend::domain::policy::WalletPolicyBinding> = query_call(
         &pic,
         canister_id,
         controller,
-        "get_agent_policy_binding",
-        encode_one(agent.agent_id.clone()).expect("agent id should encode"),
+        "get_wallet_policy_binding",
+        encode_one(wallet.wallet_id.clone()).expect("wallet id should encode"),
     );
     assert_eq!(
         binding_after_failure

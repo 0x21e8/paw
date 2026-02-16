@@ -8,8 +8,8 @@ use crate::domain::agent::{
 use crate::domain::audit::AuditEvent;
 use crate::domain::execution::TxFinalityStatus;
 use crate::domain::policy::{
-    AgentPolicyBinding, ChainType, PolicyChangeRequestRecord, PolicyChangeStatus, PolicyDecision,
-    PolicyExplain, PolicyHead, PolicyLifecycleStatus, PolicySpec, PolicyVersionRecord,
+    ChainType, PolicyChangeRequestRecord, PolicyChangeStatus, PolicyDecision, PolicyExplain,
+    PolicyHead, PolicyLifecycleStatus, PolicySpec, PolicyVersionRecord, WalletPolicyBinding,
 };
 use crate::domain::request::{AgentWalletRequest, RequestIntent, RequestStatus};
 
@@ -167,8 +167,8 @@ pub struct ListPolicyChangeRequestsResponse {
 }
 
 #[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-pub struct SetAgentPolicyBindingInput {
-    pub agent_id: String,
+pub struct SetWalletPolicyBindingInput {
+    pub wallet_id: String,
     pub policy_ids: Vec<String>,
 }
 
@@ -353,7 +353,7 @@ pub struct GetPolicyVersionResponse {
 
 #[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct GetPolicyBindingResponse {
-    pub binding: AgentPolicyBinding,
+    pub binding: WalletPolicyBinding,
 }
 
 #[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]

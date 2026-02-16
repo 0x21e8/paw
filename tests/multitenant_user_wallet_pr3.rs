@@ -8,8 +8,8 @@ use backend::config::RuntimeConfigInput;
 use backend::domain::request::RequestStatus;
 use candid::{encode_args, encode_one};
 use support::{
-    allow_transfer_spec, bind_agent_policy, create_policy, link_wallet_agent_via_invite, principal,
-    query_call, setup_canister_with_config, transfer_intent, update_call,
+    allow_transfer_spec, bind_wallet_policy, create_policy, link_wallet_agent_via_invite,
+    principal, query_call, setup_canister_with_config, transfer_intent, update_call,
 };
 
 #[test]
@@ -74,7 +74,7 @@ fn same_user_can_submit_requests_from_two_wallets_distinctly() {
         .expect("create wallet input should encode"),
     );
     let wallet_b = wallet_b.expect("wallet-b creation should succeed").wallet;
-    let claimed_a = link_wallet_agent_via_invite(
+    let _claimed_a = link_wallet_agent_via_invite(
         &pic,
         canister_id,
         owner,
@@ -82,7 +82,7 @@ fn same_user_can_submit_requests_from_two_wallets_distinctly() {
         &wallet_a.wallet_id,
         1_000_000,
     );
-    let claimed_b = link_wallet_agent_via_invite(
+    let _claimed_b = link_wallet_agent_via_invite(
         &pic,
         canister_id,
         owner,
@@ -90,18 +90,18 @@ fn same_user_can_submit_requests_from_two_wallets_distinctly() {
         &wallet_b.wallet_id,
         1_000_000,
     );
-    let _binding_a = bind_agent_policy(
+    let _binding_a = bind_wallet_policy(
         &pic,
         canister_id,
-        controller,
-        &claimed_a.agent.agent_id,
+        owner,
+        &wallet_a.wallet_id,
         vec![policy_id.clone()],
     );
-    let _binding_b = bind_agent_policy(
+    let _binding_b = bind_wallet_policy(
         &pic,
         canister_id,
-        controller,
-        &claimed_b.agent.agent_id,
+        owner,
+        &wallet_b.wallet_id,
         vec![policy_id],
     );
 

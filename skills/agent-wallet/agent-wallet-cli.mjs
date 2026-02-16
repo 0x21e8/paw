@@ -27,6 +27,17 @@ async function loadSdk() {
   );
 }
 
+function buildWalletConfig() {
+  return {
+    canisterId: requiredEnv("AGENT_WALLET_CANISTER_ID"),
+    host: process.env.ICP_HOST ?? "https://icp-api.io",
+    identityPath: process.env.AGENT_WALLET_IDENTITY_PATH ?? "./agent-identity.pem",
+    inviteId: process.env.AGENT_WALLET_INVITE_ID,
+    inviteSecret: process.env.AGENT_WALLET_INVITE_SECRET,
+    defaultFacilitatorUrl: process.env.X402_FACILITATOR_URL,
+  };
+}
+
 function requiredEnv(name) {
   const value = process.env[name];
   if (!value) {
@@ -57,17 +68,55 @@ function parseHeaders(input) {
   return headers;
 }
 
-async function createWallet() {
-  const { AgentWallet } = await loadSdk();
+async function loadCommandContext(command) {
+  const sdk = await loadSdk();
 
-  return AgentWallet.create({
-    canisterId: requiredEnv("AGENT_WALLET_CANISTER_ID"),
-    host: process.env.ICP_HOST ?? "https://icp-api.io",
-    identityPath: process.env.AGENT_WALLET_IDENTITY_PATH ?? "./agent-identity.pem",
-    inviteId: process.env.AGENT_WALLET_INVITE_ID,
-    inviteSecret: process.env.AGENT_WALLET_INVITE_SECRET,
-    defaultFacilitatorUrl: process.env.X402_FACILITATOR_URL,
-  });
+  if (command === "draft") {
+    return { sdk };
+  }
+
+  const wallet = await sdk.AgentWallet.create(buildWalletConfig());
+  return {
+    sdk,
+    wallet,
+    policyClient: wallet._debugCanisterClient(),
+  };
+}
+
+function parsePolicyIdsInput(input, options = {}) {
+  const { required = true } = options;
+
+  if (input === undefined) {
+    if (required) {
+      throw new Error("Missing required --policy-ids");
+    }
+
+    return [];
+  }
+
+  const source = Array.isArray(input) ? input : [input];
+  const raw = source
+    .flatMap((item) => String(item).split(","))
+    .map((item) => item.trim())
+    .filter(Boolean);
+
+  if (required && raw.length === 0) {
+    throw new Error("Missing required --policy-ids");
+  }
+
+  return raw;
+}
+
+function parseJsonPayload(input, label) {
+  if (!input) {
+    throw new Error(`${label} is required`);
+  }
+
+  try {
+    return JSON.parse(input);
+  } catch (error) {
+    throw new Error(`Invalid ${label} JSON: ${error.message}`);
+  }
 }
 
 function printJson(value) {
@@ -237,14 +286,131 @@ async function runInfo(wallet) {
   printJson(info);
 }
 
+async function runDraft(sdk, argv) {
+  const { values } = parseArgs({
+    args: argv,
+    options: {
+      text: { type: "string" },
+    },
+  });
+
+  if (!values.text) {
+    throw new Error("draft requires --text");
+  }
+
+  if (typeof sdk.draftPolicyFromNaturalLanguage !== "function") {
+    throw new Error("SDK does not expose draftPolicyFromNaturalLanguage");
+  }
+
+  printJson(sdk.draftPolicyFromNaturalLanguage(values.text));
+}
+
+async function runCreatePolicy(policyClient, argv) {
+  const { values } = parseArgs({
+    args: argv,
+    options: {
+      "owner-id": { type: "string" },
+      "chain-type": { type: "string" },
+      spec: { type: "string" },
+    },
+  });
+
+  if (!values["owner-id"] || !values.spec) {
+    throw new Error("create requires --owner-id and --spec");
+  }
+
+  const spec = parseJsonPayload(values.spec, "--spec");
+  const result = await policyClient.createPolicy({
+    ownerId: values["owner-id"],
+    chainType: values["chain-type"] ?? "Evm",
+    spec,
+  });
+
+  printJson(result);
+}
+
+async function runSimulatePolicy(policyClient, argv) {
+  const { values } = parseArgs({
+    args: argv,
+    options: {
+      "policy-ids": { type: "string" },
+      method: { type: "string" },
+      intent: { type: "string" },
+    },
+  });
+
+  if (!values.method || !values.intent) {
+    throw new Error("simulate requires --method and --intent");
+  }
+
+  const policyIds = parsePolicyIdsInput(values["policy-ids"]);
+  const intent = parseJsonPayload(values.intent, "--intent");
+
+  const result = await policyClient.simulatePolicyDecision({
+    policyIds,
+    method: values.method,
+    intent,
+  });
+
+  printJson(result);
+}
+
+async function runActivatePolicy(policyClient, argv) {
+  const { values } = parseArgs({
+    args: argv,
+    options: {
+      "policy-id": { type: "string" },
+    },
+  });
+
+  if (!values["policy-id"]) {
+    throw new Error("activate requires --policy-id");
+  }
+
+  const result = await policyClient.activatePolicy(values["policy-id"]);
+  printJson(result);
+}
+
+async function runBindPolicy(policyClient, argv) {
+  const { values } = parseArgs({
+    args: argv,
+    options: {
+      "wallet-id": { type: "string" },
+      "policy-ids": { type: "string" },
+    },
+  });
+
+  if (!values["wallet-id"]) {
+    throw new Error("bind requires --wallet-id");
+  }
+
+  const policyIds = parsePolicyIdsInput(values["policy-ids"], { required: false });
+  const result = await policyClient.setWalletPolicyBinding({
+    walletId: values["wallet-id"],
+    policyIds,
+  });
+
+  printJson(result);
+}
+
 async function main() {
   const command = process.argv[2];
 
   if (!command) {
-    throw new Error("Usage: agent-wallet-cli.mjs <fetch|transfer|approve|call|info> [options]");
+    throw new Error(
+      "Usage: agent-wallet-cli.mjs <fetch|transfer|approve|call|info|draft|simulate|create|activate|bind> [options]",
+    );
   }
 
-  const wallet = await createWallet();
+  const context = await loadCommandContext(command);
+
+  if (command === "draft") {
+    await runDraft(context.sdk, process.argv.slice(3));
+    return;
+  }
+
+  const { wallet } = context;
+  const policyClient = context.policyClient;
 
   if (command === "fetch") {
     await runFetch(wallet, process.argv.slice(3));
@@ -268,6 +434,26 @@ async function main() {
 
   if (command === "info") {
     await runInfo(wallet);
+    return;
+  }
+
+  if (command === "create") {
+    await runCreatePolicy(policyClient, process.argv.slice(3));
+    return;
+  }
+
+  if (command === "simulate") {
+    await runSimulatePolicy(policyClient, process.argv.slice(3));
+    return;
+  }
+
+  if (command === "activate") {
+    await runActivatePolicy(policyClient, process.argv.slice(3));
+    return;
+  }
+
+  if (command === "bind") {
+    await runBindPolicy(policyClient, process.argv.slice(3));
     return;
   }
 

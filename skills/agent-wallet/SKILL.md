@@ -61,10 +61,86 @@ node {baseDir}/agent-wallet-cli.mjs call \
   --explanation "Execute contract call"
 ```
 
+`draft`:
+
+```bash
+node {baseDir}/agent-wallet-cli.mjs draft \
+  --text "Allow transfers to 0x1111111111111111111111111111111111111111 up to 1000000 with approval required above 1000000"
+```
+
+`create`:
+
+```bash
+node {baseDir}/agent-wallet-cli.mjs create \
+  --owner-id "abcd...ef" \
+  --spec '{ "rules": [...], "conditionSets": [], "aggregations": [] }'
+```
+
+`simulate`:
+
+```bash
+node {baseDir}/agent-wallet-cli.mjs simulate \
+  --policy-ids "policy-123" \
+  --method "eth_sendTransaction" \
+  --intent '{ "method": "Transfer", "chainId": 8453, "evm": { "kind": "Transfer", "to": "0x1111111111111111111111111111111111111111", "amount": "500000" } }'
+```
+
+`activate`:
+
+```bash
+node {baseDir}/agent-wallet-cli.mjs activate \
+  --policy-id "policy-123"
+```
+
+`bind`:
+
+```bash
+node {baseDir}/agent-wallet-cli.mjs bind \
+  --wallet-id "wallet-123" \
+  --policy-ids "policy-123,policy-456"
+```
+
 `info`:
 
 ```bash
 node {baseDir}/agent-wallet-cli.mjs info
+```
+
+## Policy flow notes
+
+- Agent-created policies are created as inactive drafts.
+- Owner must run `activate` to make the draft live, then `bind` it to a wallet before enforcement takes effect.
+- Keep drafts in a human-review step before owner activation.
+
+Example 1: trusted recipient with tiered amount guard
+
+- Draft:
+
+```bash
+node {baseDir}/agent-wallet-cli.mjs draft \
+  --text "Allow transfers to 0x1111111111111111111111111111111111111111 up to 1000000 with approval required above 1000000"
+```
+
+- Create as draft payload and bind:
+
+```bash
+node {baseDir}/agent-wallet-cli.mjs create \
+  --owner-id "owner-principal" \
+  --spec '{ "rules": [...], "conditionSets": [], "aggregations": [] }'
+node {baseDir}/agent-wallet-cli.mjs activate --policy-id "policy-abc"
+node {baseDir}/agent-wallet-cli.mjs bind --wallet-id "wallet-123" --policy-ids "policy-abc"
+```
+
+Example 2: contract selector restriction with escalation threshold
+
+```bash
+node {baseDir}/agent-wallet-cli.mjs draft \
+  --text "Allow selector 0xa9059cbb to contract 0xabc...def up to 200000 and require approval above 200000"
+node {baseDir}/agent-wallet-cli.mjs create \
+  --owner-id "owner-principal" \
+  --spec '{ "rules": [...], "conditionSets": [], "aggregations": [] }'
+node {baseDir}/agent-wallet-cli.mjs activate --policy-id "policy-def"
+node {baseDir}/agent-wallet-cli.mjs bind --wallet-id "wallet-123" --policy-ids "policy-def"
 ```
 
 ## Rules

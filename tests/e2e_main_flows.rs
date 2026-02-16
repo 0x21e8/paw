@@ -37,7 +37,6 @@ struct E2eEnv {
     pic: PocketIc,
     canister_id: Principal,
     controller: Principal,
-    approver: Principal,
     agent: Principal,
     attacker: Principal,
 }
@@ -49,7 +48,6 @@ impl E2eEnv {
 
     fn new_with_config(config: Option<RuntimeConfigInput>) -> Self {
         let controller = principal(42);
-        let approver = principal(9);
         let agent = principal(1);
         let attacker = principal(88);
         let mut runtime_config = config.unwrap_or_default();
@@ -57,13 +55,12 @@ impl E2eEnv {
             runtime_config.require_signup_invite_code = Some(false);
         }
         let (pic, canister_id) =
-            setup_canister_with_config(vec![approver], controller, Some(runtime_config));
+            setup_canister_with_config(vec![], controller, Some(runtime_config));
 
         Self {
             pic,
             canister_id,
             controller,
-            approver,
             agent,
             attacker,
         }
@@ -177,7 +174,7 @@ impl E2eEnv {
         query_call(
             &self.pic,
             self.canister_id,
-            self.approver,
+            self.agent,
             "list_pending_approvals",
             encode_one(Option::<PaginationInput>::None).expect("pagination should encode"),
         )
@@ -380,8 +377,8 @@ fn e2e_v1_v2_escalate_approve_spoof_rejected_then_confirmed() {
     assert_eq!(unauthorized_approval.reason_code, "unauthorized_approver");
 
     let approved = env
-        .submit_request_approval(env.approver, &submitted.request_id)
-        .expect("approver should approve pending request");
+        .submit_request_approval(env.agent, &submitted.request_id)
+        .expect("wallet owner should approve pending request");
     assert_eq!(approved, RequestStatus::Approved);
 
     let pending_after_approval = env.list_pending_approvals();
@@ -529,11 +526,11 @@ fn e2e_v1_escalate_reject_path() {
 
     let rejected = env
         .submit_request_approval_decision(
-            env.approver,
+            env.agent,
             &submitted.request_id,
             ApprovalDecision::Reject,
         )
-        .expect("approver rejection should succeed");
+        .expect("wallet owner rejection should succeed");
     assert_eq!(rejected, RequestStatus::Rejected);
     assert_eq!(env.list_pending_approvals().total, 0);
 

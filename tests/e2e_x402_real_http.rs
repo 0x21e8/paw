@@ -194,7 +194,6 @@ struct E2eEnv {
     pic: PocketIc,
     canister_id: Principal,
     controller: Principal,
-    approver: Principal,
     agent: Principal,
     attacker: Principal,
 }
@@ -202,7 +201,6 @@ struct E2eEnv {
 impl E2eEnv {
     fn new_with_runtime_config(config: RuntimeConfigInput) -> Self {
         let controller = principal(42);
-        let approver = principal(9);
         let agent = principal(1);
         let attacker = principal(88);
         let mut runtime_config = config;
@@ -210,13 +208,12 @@ impl E2eEnv {
             runtime_config.require_signup_invite_code = Some(false);
         }
         let (pic, canister_id) =
-            setup_canister_with_config(vec![approver], controller, Some(runtime_config));
+            setup_canister_with_config(vec![], controller, Some(runtime_config));
 
         Self {
             pic,
             canister_id,
             controller,
-            approver,
             agent,
             attacker,
         }
@@ -556,12 +553,8 @@ fn run_x402_scenario(require_approval: bool, seed: u16) {
         );
 
         let approved = env
-            .submit_request_approval(
-                env.approver,
-                &submitted.request_id,
-                ApprovalDecision::Approve,
-            )
-            .expect("approver should approve");
+            .submit_request_approval(env.agent, &submitted.request_id, ApprovalDecision::Approve)
+            .expect("wallet owner should approve");
         assert_eq!(approved, RequestStatus::Approved);
     }
 

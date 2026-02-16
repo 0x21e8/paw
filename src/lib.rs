@@ -88,13 +88,6 @@ fn initialize_runtime(args: InitArgs) -> Result<(), String> {
     store::ensure_schema_version()?;
     let runtime_config = RuntimeConfig::from_input(args.config)?;
     store::set_runtime_config(runtime_config);
-
-    for approver in &args.approvers {
-        if *approver == Principal::anonymous() {
-            return Err("approvers cannot include anonymous principal".to_string());
-        }
-    }
-    store::set_approvers(args.approvers);
     Ok(())
 }
 
@@ -1129,44 +1122,27 @@ pub(crate) fn submit_request_approval_internal(
     };
     let current_status = request.status.clone();
 
-    if request.policy_explain.reason_code == ReasonCode::POLICY_DEFAULT_OWNER_APPROVAL {
-        let Some(wallet_owner) = store::get_wallet_owner(&request.wallet_id) else {
-            store::append_audit_event(AuditEvent {
-                request_id: request_id.clone(),
-                event_type: AuditEventType::AuthorizationRejected,
-                from_status: Some(current_status.clone()),
-                to_status: Some(current_status),
-                reason_code: ReasonCode::WALLET_NOT_FOUND.to_string(),
-                actor: caller,
-                timestamp_ns,
-            });
+    let Some(wallet_owner) = store::get_wallet_owner(&request.wallet_id) else {
+        store::append_audit_event(AuditEvent {
+            request_id: request_id.clone(),
+            event_type: AuditEventType::AuthorizationRejected,
+            from_status: Some(current_status.clone()),
+            to_status: Some(current_status.clone()),
+            reason_code: ReasonCode::WALLET_NOT_FOUND.to_string(),
+            actor: caller,
+            timestamp_ns,
+        });
 
-            return Err(ApiError::new(
-                ReasonCode::WALLET_NOT_FOUND,
-                format!(
-                    "wallet {} not found for request {request_id}",
-                    request.wallet_id
-                ),
-            ));
-        };
+        return Err(ApiError::new(
+            ReasonCode::WALLET_NOT_FOUND,
+            format!(
+                "wallet {} not found for request {request_id}",
+                request.wallet_id
+            ),
+        ));
+    };
 
-        if caller != wallet_owner {
-            store::append_audit_event(AuditEvent {
-                request_id: request_id.clone(),
-                event_type: AuditEventType::AuthorizationRejected,
-                from_status: Some(current_status.clone()),
-                to_status: Some(current_status),
-                reason_code: ReasonCode::UNAUTHORIZED_APPROVER.to_string(),
-                actor: caller,
-                timestamp_ns,
-            });
-
-            return Err(ApiError::new(
-                ReasonCode::UNAUTHORIZED_APPROVER,
-                "caller is not the wallet owner approver",
-            ));
-        }
-    } else if !store::is_approver(&caller) {
+    if caller != wallet_owner {
         store::append_audit_event(AuditEvent {
             request_id: request_id.clone(),
             event_type: AuditEventType::AuthorizationRejected,
@@ -1179,7 +1155,7 @@ pub(crate) fn submit_request_approval_internal(
 
         return Err(ApiError::new(
             ReasonCode::UNAUTHORIZED_APPROVER,
-            "caller is not an approver",
+            "caller is not the wallet owner approver",
         ));
     }
 
@@ -1809,12 +1785,6 @@ pub(crate) fn approve_policy_change_internal(
     decision: ApprovalDecision,
 ) -> ApiResult<PolicyChangeRequestRecord> {
     validate_client_provided_id("change_id", &change_id)?;
-    if !store::is_approver(&caller) {
-        return Err(ApiError::new(
-            ReasonCode::UNAUTHORIZED_APPROVER,
-            "caller is not an approver",
-        ));
-    }
 
     let Some(mut change_request) = store::get_policy_change_request(&change_id) else {
         return Err(ApiError::new(
@@ -1836,6 +1806,13 @@ pub(crate) fn approve_policy_change_internal(
             format!("policy {} not found", change_request.policy_id),
         ));
     };
+
+    if caller != head.owner_id {
+        return Err(ApiError::new(
+            ReasonCode::UNAUTHORIZED_APPROVER,
+            "caller is not the policy owner approver",
+        ));
+    }
 
     if head.active_version != change_request.base_version {
         return Err(ApiError::new(
@@ -4135,16 +4112,12 @@ mod tests {
     }
 
     #[test]
-    fn init_rejects_anonymous_approver() {
+    fn init_accepts_config_only_args() {
         store::reset_for_tests(vec![]);
 
-        let result = super::initialize_runtime(InitArgs {
-            approvers: vec![Principal::anonymous()],
-            config: None,
-        });
+        let result = super::initialize_runtime(InitArgs { config: None });
 
-        let error = result.expect_err("anonymous approver must be rejected");
-        assert_eq!(error, "approvers cannot include anonymous principal");
+        result.expect("init args without approvers should be accepted");
     }
 
     #[test]

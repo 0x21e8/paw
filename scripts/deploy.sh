@@ -27,7 +27,6 @@ Options:
   --public-playground             Shortcut for --environment playground --profile playground
   --backend-mode <mode>           auto|install|reinstall|upgrade (default: auto)
   --reinstall-backend             Shortcut for --backend-mode reinstall
-  --approver <principal>          Approver principal for generated InitArgs (repeatable)
   --init-args-file <path>         File with backend InitArgs (Candid text or hex)
   --upgrade-args <value-or-path>  Upgrade args for backend (overrides profile default)
   -h, --help                      Show this help message
@@ -41,7 +40,6 @@ reinstall_backend="false"
 init_args_file=""
 upgrade_args=""
 custom_upgrade_args="false"
-declare -a approvers=()
 
 declare -A PROFILE_REQUIRE_SIGNUP=(
   [local]="opt false"
@@ -60,10 +58,6 @@ declare -A PROFILE_SIGNING_BACKEND=(
   [playground]="opt variant { ChainKeyTestingCanister = record { canister_id = principal \"${CHAIN_KEY_TESTING_CANISTER_ID}\" } }"
   [production]='opt variant { ManagementCanister }'
 )
-
-is_anonymous_principal() {
-  [[ "$1" == "2vxsx-fae" ]]
-}
 
 resolve_default_profile() {
   case "$1" in
@@ -128,10 +122,6 @@ while [[ $# -gt 0 ]]; do
     --reinstall-backend)
       reinstall_backend="true"
       shift
-      ;;
-    --approver)
-      approvers+=("$2")
-      shift 2
       ;;
     --init-args-file)
       init_args_file="$2"
@@ -220,30 +210,11 @@ if [[ "${backend_mode}" == "auto" ]]; then
 fi
 
 build_init_args() {
-  local principal
-  local candid="(record { approvers = vec {"
+  local candid="(record {"
   local runtime_config_input
   runtime_config_input="$(build_runtime_config_input "${profile}")"
 
-  if [[ "${#approvers[@]}" -eq 0 ]]; then
-    principal="$(icp identity principal)"
-    if is_anonymous_principal "${principal}"; then
-      echo "Default identity principal is anonymous (${principal}), which is not allowed for approvers." >&2
-      echo "Use --approver <principal> (repeatable) or --init-args-file <path>." >&2
-      exit 1
-    fi
-    approvers+=("${principal}")
-  fi
-
-  for principal in "${approvers[@]}"; do
-    if is_anonymous_principal "${principal}"; then
-      echo "Anonymous principal is not allowed in approvers: ${principal}" >&2
-      exit 1
-    fi
-    candid+=" principal \"${principal}\";"
-  done
-
-  candid+=" }; config = opt ${runtime_config_input}; })"
+  candid+=" config = opt ${runtime_config_input}; })"
   printf '%s' "${candid}"
 }
 

@@ -16,9 +16,8 @@ use support::{
 #[test]
 fn stale_base_version_rejects_second_approval() {
     let controller = principal(42);
-    let approver = principal(9);
     let owner = principal(7);
-    let (pic, canister_id) = setup_canister(vec![approver], controller);
+    let (pic, canister_id) = setup_canister(vec![], controller);
 
     let policy_id = create_policy(
         &pic,
@@ -61,7 +60,7 @@ fn stale_base_version_rejects_second_approval() {
     let approved: ApiResult<backend::domain::policy::PolicyChangeRequestRecord> = update_call(
         &pic,
         canister_id,
-        approver,
+        owner,
         "approve_policy_change",
         encode_args((
             change_a.change_request.change_id.clone(),
@@ -75,7 +74,7 @@ fn stale_base_version_rejects_second_approval() {
     let stale: ApiResult<backend::domain::policy::PolicyChangeRequestRecord> = update_call(
         &pic,
         canister_id,
-        approver,
+        owner,
         "approve_policy_change",
         encode_args((
             change_b.change_request.change_id.clone(),

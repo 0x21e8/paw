@@ -47,7 +47,7 @@ cargo clippy --all-targets --all-features -- -D warnings
 icp network start --background
 
 # Deploy frontend + backend (handles backend init/upgrade args)
-./scripts/deploy.sh --approver "<non-anonymous-principal>"
+./scripts/deploy.sh
 
 # Stop local network
 icp network stop
@@ -55,12 +55,12 @@ icp network stop
 
 ## Local Deploy and Init Args
 
-The backend canister has `init(args: InitArgs)` and requires non-anonymous approvers on first install.
+The backend canister has `init(args: InitArgs)`.
 
 `icp deploy` (all canisters) does not expose per-canister args on the command line in `icp-cli` `0.1`, so use:
 
 ```bash
-./scripts/deploy.sh --approver "<non-anonymous-principal>"
+./scripts/deploy.sh
 ```
 
 The script behavior is:
@@ -78,9 +78,6 @@ Recommended reproducible setup is to store backend init args in a checked-in Can
 ```candid
 (
   record {
-    approvers = vec {
-      principal "rrkah-fqaaa-aaaaa-aaaaq-cai";
-    };
     config = opt record {
       require_signup_invite_code = opt false;
       ecdsa_key_name = opt "dfx_test_key";
@@ -99,21 +96,13 @@ Then deploy with:
 Deploy directly to public playground-like environments with:
 
 ```bash
-./scripts/deploy.sh --environment playground --approver "<non-anonymous-principal>"
+./scripts/deploy.sh --environment playground
 ```
 
 Deploy with explicit production profile:
 
 ```bash
-./scripts/deploy.sh --environment ic --profile production --approver "<non-anonymous-principal>"
-```
-
-If your default identity is still anonymous (`2vxsx-fae`), create and select a named identity first:
-
-```bash
-icp identity new local-dev
-icp identity default local-dev
-icp identity principal
+./scripts/deploy.sh --environment ic --profile production
 ```
 
 ## Candid Generation

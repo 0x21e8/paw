@@ -57,9 +57,9 @@ pub fn wasm_module() -> &'static Vec<u8> {
     })
 }
 
-pub fn setup_canister(approvers: Vec<Principal>, controller: Principal) -> (PocketIc, Principal) {
+pub fn setup_canister(_approvers: Vec<Principal>, controller: Principal) -> (PocketIc, Principal) {
     setup_canister_with_config(
-        approvers,
+        _approvers,
         controller,
         Some(RuntimeConfigInput {
             require_signup_invite_code: Some(false),
@@ -69,7 +69,7 @@ pub fn setup_canister(approvers: Vec<Principal>, controller: Principal) -> (Pock
 }
 
 pub fn setup_canister_with_config(
-    approvers: Vec<Principal>,
+    _approvers: Vec<Principal>,
     controller: Principal,
     config: Option<RuntimeConfigInput>,
 ) -> (PocketIc, Principal) {
@@ -84,7 +84,7 @@ pub fn setup_canister_with_config(
     pic.install_canister(
         canister_id,
         wasm_module().clone(),
-        encode_one(InitArgs { approvers, config }).expect("init args should encode"),
+        encode_one(InitArgs { config }).expect("init args should encode"),
         Some(controller),
     );
 

@@ -195,10 +195,7 @@ type HumanUser = record {
   display_name : opt text;
   created_at_ns : nat64;
 };
-type InitArgs = record {
-  config : opt RuntimeConfigInput;
-  approvers : vec principal;
-};
+type InitArgs = record { config : opt RuntimeConfigInput };
 type InviteStatus = variant { Claimed; Revoked; Expired; Pending };
 type ListInvitesResponse = record {
   total : nat64;

@@ -17,7 +17,6 @@ pub use crate::domain::agent::{AgentStatus, InviteStatus, SignupInviteStatus};
 
 #[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct InitArgs {
-    pub approvers: Vec<Principal>,
     #[serde(default)]
     pub config: Option<RuntimeConfigInput>,
 }

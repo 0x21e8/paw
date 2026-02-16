@@ -114,6 +114,8 @@ pub struct PolicySpec {
 pub struct PolicyHead {
     pub policy_id: String,
     pub owner_id: Principal,
+    pub created_by: Principal,
+    pub created_by_delegated_agent: bool,
     pub chain_type: ChainType,
     pub status: PolicyLifecycleStatus,
     pub active_version: u64,
@@ -133,6 +135,7 @@ pub struct PolicyVersionRecord {
     pub version: u64,
     pub spec: PolicySpec,
     pub created_by: Principal,
+    pub created_by_delegated_agent: bool,
     pub created_at_ns: u64,
 }
 

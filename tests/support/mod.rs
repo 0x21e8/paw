@@ -5,9 +5,9 @@ use std::process::Command;
 use std::sync::OnceLock;
 
 use backend::api::dto::{
-    ApiResult, CreateAgentInput, CreatePolicyInput, CreatePolicyResponse, CreateWalletInput,
-    CreateWalletResponse, InitArgs, RegisterUserInput, RegisterUserResponse,
-    SetAgentPolicyBindingInput,
+    ApiResult, ClaimAgentInviteInput, CreateAgentInput, CreateAgentInviteInput, CreatePolicyInput,
+    CreatePolicyResponse, CreateWalletInput, CreateWalletResponse, InitArgs, RegisterUserInput,
+    RegisterUserResponse, SetAgentPolicyBindingInput,
 };
 use backend::config::RuntimeConfigInput;
 use backend::domain::agent::{AgentRecord, AgentWallet};
@@ -178,14 +178,32 @@ pub fn deny_transfer_to_spec(deny_to: &str) -> PolicySpec {
 pub fn create_policy(
     pic: &PocketIc,
     canister_id: Principal,
-    controller: Principal,
+    _controller: Principal,
     owner_id: Principal,
     spec: PolicySpec,
 ) -> String {
+    let registration: ApiResult<RegisterUserResponse> = update_call(
+        pic,
+        canister_id,
+        owner_id,
+        "register_user",
+        encode_one(RegisterUserInput {
+            display_name: Some(format!("user-{}", owner_id.to_text())),
+            invite_code: None,
+        })
+        .expect("register user input should encode"),
+    );
+    if let Err(err) = registration {
+        assert_eq!(
+            err.reason_code, "user_already_registered",
+            "owner registration failed before policy creation: {err:?}"
+        );
+    }
+
     let response: ApiResult<CreatePolicyResponse> = update_call(
         pic,
         canister_id,
-        controller,
+        owner_id,
         "create_policy",
         encode_one(CreatePolicyInput {
             owner_id,
@@ -278,14 +296,22 @@ pub fn create_wallet(
         owner,
         "create_wallet",
         encode_one(CreateWalletInput {
-            agent_principal,
             label: label.to_string(),
             metadata: None,
         })
         .expect("create wallet input should encode"),
     );
 
-    response.expect("wallet creation should succeed").wallet
+    let wallet = response.expect("wallet creation should succeed").wallet;
+    let _ = link_wallet_agent_via_invite(
+        pic,
+        canister_id,
+        owner,
+        agent_principal,
+        &wallet.wallet_id,
+        1_000_000_000_000,
+    );
+    wallet
 }
 
 pub fn register_user_and_create_wallet(
@@ -293,8 +319,58 @@ pub fn register_user_and_create_wallet(
     canister_id: Principal,
     owner: Principal,
     agent_principal: Principal,
-    label: &str,
+    _label: &str,
 ) -> AgentWallet {
-    let _ = register_user(pic, canister_id, owner);
-    create_wallet(pic, canister_id, owner, agent_principal, label)
+    let registered = register_user(pic, canister_id, owner);
+    let default_wallet = registered.default_wallet;
+    let _ = link_wallet_agent_via_invite(
+        pic,
+        canister_id,
+        owner,
+        agent_principal,
+        &default_wallet.wallet_id,
+        1_000_000_000_000,
+    );
+    default_wallet
+}
+
+pub fn link_wallet_agent_via_invite(
+    pic: &PocketIc,
+    canister_id: Principal,
+    owner: Principal,
+    agent: Principal,
+    wallet_id: &str,
+    _expires_at_ns: u64,
+) -> backend::api::dto::ClaimAgentInviteResponse {
+    let invite: ApiResult<backend::api::dto::CreateAgentInviteResponse> = update_call(
+        pic,
+        canister_id,
+        owner,
+        "create_agent_invite",
+        encode_one(CreateAgentInviteInput {
+            wallet_id: Some(wallet_id.to_string()),
+            expected_principal: Some(agent),
+            label: None,
+            metadata: None,
+            policy_binding: None,
+            expires_at_ns: u64::MAX - 1,
+        })
+        .expect("create invite input should encode"),
+    );
+    let invite = invite.expect("wallet invite creation should succeed");
+
+    let claimed: ApiResult<backend::api::dto::ClaimAgentInviteResponse> = update_call(
+        pic,
+        canister_id,
+        agent,
+        "claim_agent_invite",
+        encode_one(ClaimAgentInviteInput {
+            invite_id: invite.invite_id,
+            invite_secret: invite.invite_secret,
+            label_override: None,
+        })
+        .expect("claim invite input should encode"),
+    );
+
+    claimed.expect("wallet invite claim should succeed")
 }

@@ -36,6 +36,7 @@ impl ReasonCode {
     pub const UNAUTHORIZED_SIGNER: &'static str = "unauthorized_signer";
     pub const UNAUTHORIZED_CALLBACK_CALLER: &'static str = "unauthorized_callback_caller";
     pub const UNAUTHORIZED_WALLET_OWNER: &'static str = "unauthorized_wallet_owner";
+    pub const UNAUTHORIZED_POLICY_CREATOR: &'static str = "unauthorized_policy_creator";
     pub const REQUEST_NOT_FOUND: &'static str = "request_not_found";
     pub const REQUEST_CREATED: &'static str = "request_created";
     pub const DUPLICATE_DEDUP_KEY: &'static str = "duplicate_dedup_key";
@@ -94,6 +95,7 @@ impl ReasonCode {
     pub const USER_ALREADY_REGISTERED: &'static str = "user_already_registered";
     pub const USER_NOT_FOUND: &'static str = "user_not_found";
     pub const WALLET_NOT_FOUND: &'static str = "wallet_not_found";
+    pub const WALLET_AGENT_NOT_LINKED: &'static str = "wallet_agent_not_linked";
     pub const WALLET_ALREADY_EXISTS_FOR_AGENT_PRINCIPAL: &'static str =
         "wallet_already_exists_for_agent_principal";
     pub const SIGNUP_INVITE_REQUIRED: &'static str = "signup_invite_required";

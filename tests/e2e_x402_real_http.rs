@@ -263,10 +263,28 @@ impl E2eEnv {
     }
 
     fn create_policy(&self, spec: PolicySpec) -> String {
+        let owner_registration: ApiResult<backend::api::dto::RegisterUserResponse> = update_call(
+            &self.pic,
+            self.canister_id,
+            self.owner,
+            "register_user",
+            encode_one(backend::api::dto::RegisterUserInput {
+                display_name: Some(format!("owner-{}", self.owner.to_text())),
+                invite_code: None,
+            })
+            .expect("register user input should encode"),
+        );
+        if let Err(err) = owner_registration {
+            assert_eq!(
+                err.reason_code, "user_already_registered",
+                "owner registration should be idempotent: {err:?}"
+            );
+        }
+
         let response: ApiResult<CreatePolicyResponse> = update_call(
             &self.pic,
             self.canister_id,
-            self.controller,
+            self.owner,
             "create_policy",
             encode_one(CreatePolicyInput {
                 owner_id: self.owner,

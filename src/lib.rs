@@ -48,7 +48,8 @@ use crate::domain::x402::{
 };
 use crate::service::guards::{
     ensure_active_agent_with_audit, ensure_active_wallet_owner, ensure_controller,
-    ensure_policy_owner, facilitator_urls_match, validate_field_size, validate_x402_field_size,
+    ensure_policy_owner, ensure_policy_owner_or_delegated_agent, ensure_wallet_owner,
+    facilitator_urls_match, validate_field_size, validate_x402_field_size, PolicyCreatorAuth,
 };
 use crate::state::store;
 
@@ -150,8 +151,8 @@ fn submit_x402_payment_result(input: SubmitX402PaymentResultInput) -> ApiResult<
 }
 
 #[ic_cdk::update]
-fn register_user(input: RegisterUserInput) -> ApiResult<RegisterUserResponse> {
-    register_user_internal(ic_cdk::api::msg_caller(), ic_cdk::api::time(), input)
+async fn register_user(input: RegisterUserInput) -> ApiResult<RegisterUserResponse> {
+    register_user_internal(ic_cdk::api::msg_caller(), ic_cdk::api::time(), input).await
 }
 
 #[ic_cdk::query]
@@ -253,13 +254,7 @@ async fn create_agent_invite(
 ) -> ApiResult<CreateAgentInviteResponse> {
     let caller = ic_cdk::api::msg_caller();
     let timestamp_ns = ic_cdk::api::time();
-
-    if !is_caller_controller(caller) {
-        return Err(ApiError::new(
-            ReasonCode::UNAUTHORIZED_CONTROLLER,
-            "caller is not a canister controller",
-        ));
-    }
+    let is_controller = is_caller_controller(caller);
 
     let random_seed = ic_cdk::management_canister::raw_rand()
         .await
@@ -270,7 +265,7 @@ async fn create_agent_invite(
             )
         })?;
 
-    create_agent_invite_internal(caller, timestamp_ns, true, input, random_seed)
+    create_agent_invite_internal(caller, timestamp_ns, is_controller, input, random_seed)
 }
 
 #[ic_cdk::update]
@@ -451,6 +446,19 @@ fn list_pending_invites(pagination: Option<PaginationInput>) -> ListInvitesRespo
     list_pending_invites_internal(ic_cdk::api::time(), pagination)
 }
 
+#[ic_cdk::query]
+fn list_my_agent_invites(
+    status: Option<InviteStatus>,
+    pagination: Option<PaginationInput>,
+) -> ApiResult<ListInvitesResponse> {
+    list_my_agent_invites_internal(
+        ic_cdk::api::msg_caller(),
+        ic_cdk::api::time(),
+        status,
+        pagination,
+    )
+}
+
 struct RequestCreationInput {
     caller: Principal,
     timestamp_ns: u64,
@@ -475,7 +483,12 @@ fn create_request_with_policy(
         x402_payment,
     } = input;
     let is_x402_request = x402_payment.is_some();
-    let wallet_agent_principal = wallet.agent_principal;
+    let wallet_agent_principal = wallet.agent_principal.ok_or_else(|| {
+        ApiError::new(
+            ReasonCode::WALLET_AGENT_NOT_LINKED,
+            format!("wallet {} has no linked agent principal", wallet.wallet_id),
+        )
+    })?;
     let wallet_id = wallet.wallet_id;
 
     if let Some(dedup_key_value) = dedup_key.as_ref() {
@@ -912,10 +925,8 @@ pub(crate) async fn build_x402_payment_header_internal(
     let canonical_payload =
         build_payment_canonical_payload(&input.request_id, &selected_route, &input.nonce);
     let message_hash = hash_message_sha256(&canonical_payload);
-    let (owner_principal, agent_principal) =
-        resolve_wallet_signing_principals_for_request(&request, &input.request_id)?;
-    let signature_hex =
-        sign_message_hash_for_wallet(owner_principal, agent_principal, &message_hash).await?;
+    let wallet_id = resolve_wallet_signing_wallet_id_for_request(&request, &input.request_id)?;
+    let signature_hex = sign_message_hash_for_wallet(&wallet_id, &message_hash).await?;
     let payment_header = build_payment_header(signature_hex.trim_start_matches("0x"));
     validate_x402_field_size(
         "payment_header",
@@ -1291,10 +1302,8 @@ pub(crate) async fn get_signed_payload_internal(
 
     let canonical_payload = build_signed_payload_canonical_payload(&request);
     let message_hash = hash_message_sha256(&canonical_payload);
-    let (owner_principal, agent_principal) =
-        resolve_wallet_signing_principals_for_request(&request, &request_id)?;
-    let signature_hex =
-        sign_message_hash_for_wallet(owner_principal, agent_principal, &message_hash).await?;
+    let wallet_id = resolve_wallet_signing_wallet_id_for_request(&request, &request_id)?;
+    let signature_hex = sign_message_hash_for_wallet(&wallet_id, &message_hash).await?;
     let signed_payload = SignedPayload {
         canonical_payload,
         signature_hex,
@@ -1675,17 +1684,24 @@ pub(crate) fn list_pending_approvals_internal(
 pub(crate) fn create_policy_internal(
     caller: Principal,
     timestamp_ns: u64,
-    is_controller: bool,
+    _is_controller: bool,
     input: CreatePolicyInput,
 ) -> ApiResult<CreatePolicyResponse> {
-    ensure_controller(caller, is_controller)?;
+    let creator_auth = ensure_policy_owner_or_delegated_agent(caller, input.owner_id)?;
+    let created_by_delegated_agent = matches!(creator_auth, PolicyCreatorAuth::DelegatedAgent);
 
     let policy_id = store::next_policy_id();
     let head = PolicyHead {
         policy_id: policy_id.clone(),
         owner_id: input.owner_id,
+        created_by: caller,
+        created_by_delegated_agent,
         chain_type: input.chain_type,
-        status: PolicyLifecycleStatus::Active,
+        status: if created_by_delegated_agent {
+            PolicyLifecycleStatus::Inactive
+        } else {
+            PolicyLifecycleStatus::Active
+        },
         active_version: 1,
         created_at_ns: timestamp_ns,
         updated_at_ns: timestamp_ns,
@@ -1695,6 +1711,7 @@ pub(crate) fn create_policy_internal(
         version: 1,
         spec: input.spec,
         created_by: caller,
+        created_by_delegated_agent,
         created_at_ns: timestamp_ns,
     };
 
@@ -1811,6 +1828,7 @@ pub(crate) fn approve_policy_change_internal(
                 version: next_version,
                 spec: change_request.proposed_spec.clone(),
                 created_by: caller,
+                created_by_delegated_agent: false,
                 created_at_ns: timestamp_ns,
             });
             head.active_version = next_version;
@@ -2196,18 +2214,14 @@ fn validate_client_provided_id(field: &str, value: &str) -> ApiResult<()> {
     )
 }
 
-fn wallet_derivation_path(owner_principal: Principal, agent_principal: Principal) -> Vec<Vec<u8>> {
-    vec![
-        b"agent-wallet".to_vec(),
-        owner_principal.as_slice().to_vec(),
-        agent_principal.as_slice().to_vec(),
-    ]
+fn wallet_derivation_path(wallet_id: &str) -> Vec<Vec<u8>> {
+    vec![b"agent-wallet".to_vec(), wallet_id.as_bytes().to_vec()]
 }
 
-fn resolve_wallet_signing_principals_for_request(
+fn resolve_wallet_signing_wallet_id_for_request(
     request: &AgentWalletRequest,
     request_id: &str,
-) -> ApiResult<(Principal, Principal)> {
+) -> ApiResult<String> {
     let Some(wallet) = store::get_wallet(&request.wallet_id) else {
         return Err(ApiError::new(
             ReasonCode::WALLET_NOT_FOUND,
@@ -2218,7 +2232,7 @@ fn resolve_wallet_signing_principals_for_request(
         ));
     };
 
-    if wallet.agent_principal != request.agent_principal {
+    if wallet.agent_principal != Some(request.agent_principal) {
         return Err(ApiError::new(
             ReasonCode::AGENT_NOT_FOUND,
             format!(
@@ -2228,7 +2242,7 @@ fn resolve_wallet_signing_principals_for_request(
         ));
     }
 
-    Ok((wallet.owner_principal, wallet.agent_principal))
+    Ok(wallet.wallet_id)
 }
 
 fn ethereum_address_from_uncompressed_pubkey(uncompressed_pubkey: &[u8]) -> ApiResult<String> {
@@ -2265,13 +2279,10 @@ fn is_invalid_ecdsa_key_error(error: &ic_cdk::call::Error) -> bool {
     }
 }
 
-async fn derive_wallet_evm_address(
-    owner_principal: Principal,
-    agent_principal: Principal,
-) -> ApiResult<String> {
+async fn derive_wallet_evm_address(wallet_id: &str) -> ApiResult<String> {
     #[cfg(not(test))]
     {
-        let derivation_path = wallet_derivation_path(owner_principal, agent_principal);
+        let derivation_path = wallet_derivation_path(wallet_id);
         let runtime_config = store::runtime_config();
         let mut last_error: Option<String> = None;
 
@@ -2309,7 +2320,7 @@ async fn derive_wallet_evm_address(
 
     #[cfg(test)]
     {
-        let derivation_path = wallet_derivation_path(owner_principal, agent_principal);
+        let derivation_path = wallet_derivation_path(wallet_id);
         let material = derivation_path
             .iter()
             .map(|component| hex_encode(component))
@@ -2321,13 +2332,12 @@ async fn derive_wallet_evm_address(
 }
 
 async fn sign_message_hash_for_wallet(
-    owner_principal: Principal,
-    agent_principal: Principal,
+    wallet_id: &str,
     message_hash: &[u8; 32],
 ) -> ApiResult<String> {
     #[cfg(not(test))]
     {
-        let derivation_path = wallet_derivation_path(owner_principal, agent_principal);
+        let derivation_path = wallet_derivation_path(wallet_id);
         let mut last_error: Option<ic_cdk::management_canister::SignCallError> = None;
         let runtime_config = store::runtime_config();
 
@@ -2374,12 +2384,12 @@ async fn sign_message_hash_for_wallet(
         let mut signature = [0u8; 64];
         signature[..32].copy_from_slice(message_hash);
         signature[32..].copy_from_slice(message_hash);
-        let _ = (owner_principal, agent_principal);
+        let _ = wallet_id;
         Ok(format!("0x{}", hex_encode(&signature)))
     }
 }
 
-pub(crate) fn register_user_internal(
+pub(crate) async fn register_user_internal(
     caller: Principal,
     timestamp_ns: u64,
     input: RegisterUserInput,
@@ -2396,7 +2406,11 @@ pub(crate) fn register_user_internal(
     }
 
     if let Some(existing) = store::get_user_by_principal(&caller) {
-        return Ok(RegisterUserResponse { user: existing });
+        let default_wallet = ensure_default_wallet_for_user(caller, timestamp_ns).await?;
+        return Ok(RegisterUserResponse {
+            user: existing,
+            default_wallet,
+        });
     }
 
     if runtime_config.require_signup_invite_code {
@@ -2461,7 +2475,11 @@ pub(crate) fn register_user_internal(
         invite.claimed_at_ns = Some(timestamp_ns);
         store::update_user_signup_invite(invite);
 
-        return Ok(RegisterUserResponse { user });
+        let default_wallet = ensure_default_wallet_for_user(caller, timestamp_ns).await?;
+        return Ok(RegisterUserResponse {
+            user,
+            default_wallet,
+        });
     }
 
     let user = HumanUser {
@@ -2472,7 +2490,11 @@ pub(crate) fn register_user_internal(
         updated_at_ns: timestamp_ns,
     };
     store::insert_user(user.clone());
-    Ok(RegisterUserResponse { user })
+    let default_wallet = ensure_default_wallet_for_user(caller, timestamp_ns).await?;
+    Ok(RegisterUserResponse {
+        user,
+        default_wallet,
+    })
 }
 
 pub(crate) fn get_my_user_internal(caller: Principal) -> ApiResult<GetMyUserResponse> {
@@ -2493,18 +2515,53 @@ pub(crate) fn get_signup_policy_internal() -> SignupPolicyResponse {
     }
 }
 
+async fn build_unlinked_wallet(
+    owner_principal: Principal,
+    label: String,
+    metadata: Option<String>,
+    timestamp_ns: u64,
+) -> ApiResult<AgentWallet> {
+    let wallet_id = store::next_wallet_id();
+    let evm_address = derive_wallet_evm_address(&wallet_id).await?;
+
+    Ok(AgentWallet {
+        wallet_id,
+        owner_principal,
+        agent_principal: None,
+        label,
+        metadata,
+        status: AgentStatus::Active,
+        evm_address,
+        created_at_ns: timestamp_ns,
+        updated_at_ns: timestamp_ns,
+    })
+}
+
+fn default_wallet_label() -> String {
+    "Default Wallet".to_string()
+}
+
+async fn ensure_default_wallet_for_user(
+    caller: Principal,
+    timestamp_ns: u64,
+) -> ApiResult<AgentWallet> {
+    let wallets = store::list_wallets_by_owner(&caller);
+    if let Some(wallet) = wallets.into_iter().next() {
+        return Ok(wallet);
+    }
+
+    let wallet = build_unlinked_wallet(caller, default_wallet_label(), None, timestamp_ns).await?;
+    store::insert_wallet(wallet.clone());
+    Ok(wallet)
+}
+
 pub(crate) async fn create_wallet_internal(
     caller: Principal,
     timestamp_ns: u64,
     input: CreateWalletInput,
 ) -> ApiResult<CreateWalletResponse> {
     ensure_non_anonymous_principal(caller, "caller")?;
-    let CreateWalletInput {
-        agent_principal,
-        label,
-        metadata,
-    } = input;
-    ensure_non_anonymous_principal(agent_principal, "agent principal")?;
+    let CreateWalletInput { label, metadata } = input;
 
     if !store::user_exists_for_principal(&caller) {
         return Err(ApiError::new(
@@ -2527,29 +2584,7 @@ pub(crate) async fn create_wallet_internal(
         )?;
     }
 
-    if store::get_wallet_by_agent_principal(&agent_principal).is_some() {
-        return Err(ApiError::new(
-            ReasonCode::WALLET_ALREADY_EXISTS_FOR_AGENT_PRINCIPAL,
-            format!(
-                "wallet already exists for agent principal {}",
-                agent_principal
-            ),
-        ));
-    }
-
-    let evm_address = derive_wallet_evm_address(caller, agent_principal).await?;
-
-    let wallet = AgentWallet {
-        wallet_id: store::next_wallet_id(),
-        owner_principal: caller,
-        agent_principal,
-        label,
-        metadata,
-        status: AgentStatus::Active,
-        evm_address,
-        created_at_ns: timestamp_ns,
-        updated_at_ns: timestamp_ns,
-    };
+    let wallet = build_unlinked_wallet(caller, label, metadata, timestamp_ns).await?;
     store::insert_wallet(wallet.clone());
 
     Ok(CreateWalletResponse { wallet })
@@ -2834,15 +2869,30 @@ pub(crate) fn create_agent_invite_internal(
     input: CreateAgentInviteInput,
     random_seed: Vec<u8>,
 ) -> ApiResult<CreateAgentInviteResponse> {
-    ensure_controller(caller, is_controller)?;
     let runtime_config = store::runtime_config();
     let CreateAgentInviteInput {
+        wallet_id,
         expected_principal,
         label,
         metadata,
         policy_binding,
         expires_at_ns,
     } = input;
+
+    let wallet_id = if let Some(wallet_id_value) = wallet_id {
+        validate_client_provided_id("wallet_id", &wallet_id_value)?;
+        let wallet = ensure_wallet_owner(caller, &wallet_id_value)?;
+        if !is_controller && wallet.status != AgentStatus::Active {
+            return Err(ApiError::new(
+                ReasonCode::AGENT_NOT_ACTIVE,
+                format!("wallet {wallet_id_value} is not active"),
+            ));
+        }
+        Some(wallet_id_value)
+    } else {
+        ensure_controller(caller, is_controller)?;
+        None
+    };
 
     if let Some(expected_principal_value) = expected_principal.as_ref() {
         ensure_non_anonymous_principal(*expected_principal_value, "expected_principal")?;
@@ -2877,6 +2927,7 @@ pub(crate) fn create_agent_invite_internal(
         invite_id: invite_id.clone(),
         secret_hash: hash_invite_secret(&invite_secret),
         created_by: caller,
+        wallet_id,
         expected_principal,
         label,
         metadata,
@@ -2970,33 +3021,58 @@ pub(crate) fn claim_agent_invite_internal(
         ));
     }
 
-    if store::agent_exists_for_principal(&caller) {
-        return Err(ApiError::new(
-            ReasonCode::AGENT_ALREADY_EXISTS_FOR_PRINCIPAL,
-            format!("agent already exists for principal {caller}"),
-        ));
-    }
-
     if let Some(policy_id) = invite.policy_binding.as_ref() {
         validate_policy_ids_for_binding(std::slice::from_ref(policy_id))?;
     }
 
-    let agent = AgentRecord {
-        agent_id: store::next_agent_id(),
-        principal: caller,
-        label: input
-            .label_override
-            .or_else(|| invite.label.clone())
-            .unwrap_or_else(|| "agent".to_string()),
-        metadata: invite.metadata.clone(),
-        status: AgentStatus::Active,
-        policy_binding: None,
-        invited_by: Some(invite.created_by),
-        invite_id: Some(invite.invite_id.clone()),
-        created_at_ns: timestamp_ns,
-        updated_at_ns: timestamp_ns,
+    if let Some(wallet_id) = invite.wallet_id.as_ref() {
+        let wallet = store::get_wallet(wallet_id).ok_or_else(|| {
+            ApiError::new(
+                ReasonCode::WALLET_NOT_FOUND,
+                format!("wallet {wallet_id} not found"),
+            )
+        })?;
+        if wallet.owner_principal != invite.created_by {
+            return Err(ApiError::new(
+                ReasonCode::UNAUTHORIZED_WALLET_OWNER,
+                "invite creator is not wallet owner",
+            ));
+        }
+        if wallet.agent_principal.is_some() {
+            return Err(ApiError::new(
+                ReasonCode::WALLET_ALREADY_EXISTS_FOR_AGENT_PRINCIPAL,
+                format!("wallet {wallet_id} already has a linked agent"),
+            ));
+        }
+    }
+
+    let agent = if let Some(existing_agent) = store::get_agent_by_principal(&caller) {
+        if invite.wallet_id.is_none() {
+            return Err(ApiError::new(
+                ReasonCode::AGENT_ALREADY_EXISTS_FOR_PRINCIPAL,
+                format!("agent already exists for principal {caller}"),
+            ));
+        }
+        existing_agent
+    } else {
+        let agent = AgentRecord {
+            agent_id: store::next_agent_id(),
+            principal: caller,
+            label: input
+                .label_override
+                .or_else(|| invite.label.clone())
+                .unwrap_or_else(|| "agent".to_string()),
+            metadata: invite.metadata.clone(),
+            status: AgentStatus::Active,
+            policy_binding: None,
+            invited_by: Some(invite.created_by),
+            invite_id: Some(invite.invite_id.clone()),
+            created_at_ns: timestamp_ns,
+            updated_at_ns: timestamp_ns,
+        };
+        store::insert_agent(agent.clone());
+        agent
     };
-    store::insert_agent(agent.clone());
 
     if let Some(policy_id) = invite.policy_binding.clone() {
         store::set_agent_policy_binding(AgentPolicyBinding {
@@ -3004,6 +3080,18 @@ pub(crate) fn claim_agent_invite_internal(
             policy_ids: vec![policy_id],
             updated_at_ns: timestamp_ns,
         });
+    }
+
+    if let Some(wallet_id) = invite.wallet_id.clone() {
+        let mut wallet = store::get_wallet(&wallet_id).ok_or_else(|| {
+            ApiError::new(
+                ReasonCode::WALLET_NOT_FOUND,
+                format!("wallet {wallet_id} not found"),
+            )
+        })?;
+        wallet.agent_principal = Some(caller);
+        wallet.updated_at_ns = timestamp_ns;
+        store::update_wallet(wallet);
     }
 
     invite
@@ -3025,7 +3113,6 @@ pub(crate) fn revoke_agent_invite_internal(
     is_controller: bool,
     invite_id: String,
 ) -> ApiResult<InviteStatus> {
-    ensure_controller(caller, is_controller)?;
     validate_client_provided_id("invite_id", &invite_id)?;
 
     let Some(mut invite) = refresh_invite(&invite_id, timestamp_ns) else {
@@ -3034,6 +3121,33 @@ pub(crate) fn revoke_agent_invite_internal(
             format!("invite {invite_id} not found"),
         ));
     };
+
+    if !is_controller {
+        let Some(wallet_id) = invite.wallet_id.clone() else {
+            return Err(ApiError::new(
+                ReasonCode::UNAUTHORIZED_CONTROLLER,
+                "caller is not a canister controller",
+            ));
+        };
+        if invite.created_by != caller {
+            return Err(ApiError::new(
+                ReasonCode::UNAUTHORIZED_WALLET_OWNER,
+                "caller is not invite owner",
+            ));
+        }
+        let wallet = store::get_wallet(&wallet_id).ok_or_else(|| {
+            ApiError::new(
+                ReasonCode::WALLET_NOT_FOUND,
+                format!("wallet {wallet_id} not found"),
+            )
+        })?;
+        if wallet.owner_principal != caller {
+            return Err(ApiError::new(
+                ReasonCode::UNAUTHORIZED_WALLET_OWNER,
+                "caller is not wallet owner",
+            ));
+        }
+    }
 
     match invite.status {
         InviteStatus::Pending => {
@@ -3137,6 +3251,37 @@ pub(crate) fn list_pending_invites_internal(
         items,
         total: pending_items.len() as u64,
     }
+}
+
+pub(crate) fn list_my_agent_invites_internal(
+    caller: Principal,
+    timestamp_ns: u64,
+    status: Option<InviteStatus>,
+    pagination: Option<PaginationInput>,
+) -> ApiResult<ListInvitesResponse> {
+    ensure_non_anonymous_principal(caller, "caller")?;
+
+    let mut items = store::list_invite_ids()
+        .into_iter()
+        .filter_map(|invite_id| refresh_invite(&invite_id, timestamp_ns))
+        .filter(|invite| invite.created_by == caller)
+        .filter(|invite| status.as_ref().map(|s| &invite.status == s).unwrap_or(true))
+        .collect::<Vec<_>>();
+
+    items.sort_by(|left, right| right.created_at_ns.cmp(&left.created_at_ns));
+    let total = items.len() as u64;
+    let (offset, limit) = resolve_pagination(pagination.as_ref(), DEFAULT_PAGE_LIMIT);
+    let paged = items
+        .into_iter()
+        .skip(offset)
+        .take(limit)
+        .map(|invite| invite.to_view())
+        .collect::<Vec<_>>();
+
+    Ok(ListInvitesResponse {
+        items: paged,
+        total,
+    })
 }
 
 fn refresh_invite(invite_id: &str, timestamp_ns: u64) -> Option<AgentInvite> {
@@ -3509,7 +3654,7 @@ mod tests {
         AgentWallet {
             wallet_id: wallet_id.to_string(),
             owner_principal: owner,
-            agent_principal,
+            agent_principal: Some(agent_principal),
             label: "wallet".to_string(),
             metadata: None,
             status: AgentStatus::Active,
@@ -3559,6 +3704,7 @@ mod tests {
             1,
             true,
             CreateAgentInviteInput {
+                wallet_id: None,
                 expected_principal: None,
                 label: Some("agent".to_string()),
                 metadata: None,
@@ -3597,6 +3743,7 @@ mod tests {
             1,
             true,
             CreateAgentInviteInput {
+                wallet_id: None,
                 expected_principal: Some(Principal::anonymous()),
                 label: Some("agent".to_string()),
                 metadata: None,
@@ -3899,14 +4046,14 @@ mod tests {
         );
 
         let caller = principal(70);
-        let response = register_user_internal(
+        let response = block_on(register_user_internal(
             caller,
             10,
             RegisterUserInput {
                 display_name: Some("alice".to_string()),
                 invite_code: None,
             },
-        )
+        ))
         .expect("first registration should succeed");
 
         assert_eq!(response.user.principal, caller);
@@ -3947,28 +4094,28 @@ mod tests {
         );
 
         let caller = principal(71);
-        let missing_invite = register_user_internal(
+        let missing_invite = block_on(register_user_internal(
             caller,
             10,
             RegisterUserInput {
                 display_name: None,
                 invite_code: None,
             },
-        )
+        ))
         .expect_err("missing invite should fail");
         assert_eq!(
             missing_invite.reason_code,
             ReasonCode::SIGNUP_INVITE_REQUIRED
         );
 
-        let invalid_invite = register_user_internal(
+        let invalid_invite = block_on(register_user_internal(
             caller,
             11,
             RegisterUserInput {
                 display_name: None,
                 invite_code: Some("not-valid".to_string()),
             },
-        )
+        ))
         .expect_err("invalid invite should fail");
         assert_eq!(
             invalid_invite.reason_code,
@@ -4000,14 +4147,14 @@ mod tests {
         .expect("invite creation should succeed");
 
         let caller = principal(72);
-        let response = register_user_internal(
+        let response = block_on(register_user_internal(
             caller,
             20,
             RegisterUserInput {
                 display_name: Some("bob".to_string()),
                 invite_code: Some(created.invite_code.clone()),
             },
-        )
+        ))
         .expect("registration should succeed with valid invite");
         assert_eq!(response.user.principal, caller);
 
@@ -4030,28 +4177,60 @@ mod tests {
         );
 
         let caller = principal(73);
-        let first = register_user_internal(
+        let first = block_on(register_user_internal(
             caller,
             10,
             RegisterUserInput {
                 display_name: Some("carol".to_string()),
                 invite_code: None,
             },
-        )
+        ))
         .expect("first registration should succeed");
-        let second = register_user_internal(
+        let second = block_on(register_user_internal(
             caller,
             50,
             RegisterUserInput {
                 display_name: Some("different-name".to_string()),
                 invite_code: None,
             },
-        )
+        ))
         .expect("second registration should be idempotent");
 
         assert_eq!(first.user.user_id, second.user.user_id);
         assert_eq!(first.user.created_at_ns, second.user.created_at_ns);
         assert_eq!(first.user.display_name, second.user.display_name);
+        assert_eq!(
+            first.default_wallet.wallet_id,
+            second.default_wallet.wallet_id
+        );
+    }
+
+    #[test]
+    fn register_user_creates_default_wallet_for_first_signup() {
+        store::reset_for_tests(vec![]);
+        store::set_runtime_config(
+            RuntimeConfig::from_input(Some(RuntimeConfigInput {
+                require_signup_invite_code: Some(false),
+                ..RuntimeConfigInput::default()
+            }))
+            .expect("runtime config should be valid"),
+        );
+
+        let caller = principal(75);
+        let response = block_on(register_user_internal(
+            caller,
+            10,
+            RegisterUserInput {
+                display_name: Some("dora".to_string()),
+                invite_code: None,
+            },
+        ))
+        .expect("signup should succeed");
+
+        assert_eq!(response.default_wallet.owner_principal, caller);
+        assert_eq!(response.default_wallet.agent_principal, None);
+        let owned = store::list_wallets_by_owner(&caller);
+        assert_eq!(owned.len(), 1);
     }
 
     #[test]
@@ -4065,21 +4244,20 @@ mod tests {
             .expect("runtime config should be valid"),
         );
         let owner = principal(74);
-        register_user_internal(
+        block_on(register_user_internal(
             owner,
             10,
             RegisterUserInput {
                 display_name: None,
                 invite_code: None,
             },
-        )
+        ))
         .expect("owner registration should succeed");
 
         let first = block_on(create_wallet_internal(
             owner,
             11,
             CreateWalletInput {
-                agent_principal: principal(10),
                 label: "wallet-1".to_string(),
                 metadata: None,
             },
@@ -4090,7 +4268,6 @@ mod tests {
             owner,
             12,
             CreateWalletInput {
-                agent_principal: principal(11),
                 label: "wallet-2".to_string(),
                 metadata: Some("ops".to_string()),
             },
@@ -4099,7 +4276,7 @@ mod tests {
 
         assert_ne!(first.wallet.wallet_id, second.wallet.wallet_id);
         let owned = store::list_wallets_by_owner(&owner);
-        assert_eq!(owned.len(), 2);
+        assert_eq!(owned.len(), 3);
     }
 
     #[test]
@@ -4118,29 +4295,29 @@ mod tests {
         let attacker = principal(81);
         let wallet_agent = principal(82);
 
-        register_user_internal(
+        block_on(register_user_internal(
             owner,
             10,
             RegisterUserInput {
                 display_name: Some("owner".to_string()),
                 invite_code: None,
             },
-        )
+        ))
         .expect("owner registration should succeed");
-        register_user_internal(
+        block_on(register_user_internal(
             attacker,
             11,
             RegisterUserInput {
                 display_name: Some("attacker".to_string()),
                 invite_code: None,
             },
-        )
+        ))
         .expect("attacker registration should succeed");
 
         let policy = create_policy_internal(
-            controller,
+            owner,
             12,
-            true,
+            false,
             CreatePolicyInput {
                 owner_id: owner,
                 chain_type: ChainType::Evm,
@@ -4166,12 +4343,14 @@ mod tests {
             owner,
             14,
             CreateWalletInput {
-                agent_principal: wallet_agent,
                 label: "owner-wallet".to_string(),
                 metadata: None,
             },
         ))
         .expect("wallet creation should succeed");
+        let mut linked_wallet = wallet.wallet.clone();
+        linked_wallet.agent_principal = Some(wallet_agent);
+        store::update_wallet(linked_wallet);
 
         let err = submit_agent_wallet_request_internal(
             attacker,
@@ -4196,6 +4375,51 @@ mod tests {
     }
 
     #[test]
+    fn submit_request_rejects_unlinked_wallet() {
+        store::reset_for_tests(vec![]);
+        store::set_runtime_config(
+            RuntimeConfig::from_input(Some(RuntimeConfigInput {
+                require_signup_invite_code: Some(false),
+                ..RuntimeConfigInput::default()
+            }))
+            .expect("runtime config should be valid"),
+        );
+
+        let owner = principal(82);
+        let registration = block_on(register_user_internal(
+            owner,
+            10,
+            RegisterUserInput {
+                display_name: Some("owner".to_string()),
+                invite_code: None,
+            },
+        ))
+        .expect("owner registration should succeed");
+
+        let err = submit_agent_wallet_request_internal(
+            owner,
+            11,
+            SubmitAgentWalletRequestInput {
+                wallet_id: registration.default_wallet.wallet_id,
+                intent: RequestIntent {
+                    method: "eth_sendTransaction".to_string(),
+                    chain_id: 8453,
+                    evm: EvmIntent::Transfer {
+                        token: None,
+                        to: "0x1111111111111111111111111111111111111111".to_string(),
+                        amount: "10".to_string(),
+                    },
+                },
+                explanation: "test".to_string(),
+                dedup_key: Some("unlinked-wallet".to_string()),
+            },
+        )
+        .expect_err("unlinked wallet should be rejected");
+
+        assert_eq!(err.reason_code, ReasonCode::WALLET_AGENT_NOT_LINKED);
+    }
+
+    #[test]
     fn submit_request_persists_wallet_id_and_submitter() {
         store::reset_for_tests(vec![]);
         store::set_runtime_config(
@@ -4210,20 +4434,20 @@ mod tests {
         let owner = principal(83);
         let wallet_agent = principal(84);
 
-        register_user_internal(
+        block_on(register_user_internal(
             owner,
             10,
             RegisterUserInput {
                 display_name: Some("owner".to_string()),
                 invite_code: None,
             },
-        )
+        ))
         .expect("owner registration should succeed");
 
         let policy = create_policy_internal(
-            controller,
+            owner,
             11,
-            true,
+            false,
             CreatePolicyInput {
                 owner_id: owner,
                 chain_type: ChainType::Evm,
@@ -4248,13 +4472,15 @@ mod tests {
             owner,
             13,
             CreateWalletInput {
-                agent_principal: wallet_agent,
                 label: "owner-wallet".to_string(),
                 metadata: None,
             },
         ))
         .expect("wallet creation should succeed")
         .wallet;
+        let mut linked_wallet = wallet.clone();
+        linked_wallet.agent_principal = Some(wallet_agent);
+        store::update_wallet(linked_wallet);
 
         let submitted = submit_agent_wallet_request_internal(
             owner,
@@ -4284,10 +4510,9 @@ mod tests {
     }
 
     #[test]
-    fn derivation_path_differs_across_agent_principals_under_same_owner() {
-        let owner = principal(90);
-        let path_a = wallet_derivation_path(owner, principal(91));
-        let path_b = wallet_derivation_path(owner, principal(92));
+    fn derivation_path_differs_across_wallet_ids() {
+        let path_a = wallet_derivation_path("wlt-00000000000000000001");
+        let path_b = wallet_derivation_path("wlt-00000000000000000002");
 
         assert_ne!(path_a, path_b);
     }

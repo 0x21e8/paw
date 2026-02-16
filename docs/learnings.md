@@ -1,5 +1,33 @@
 # Learnings
 
+## 2026-02-16 - Owner-scoped policy creation must validate both identity and wallet delegation links
+
+- Context: Implemented owner-or-delegated-agent policy creation with inactive-by-default delegated drafts and owner-only lifecycle actions.
+- Learning: Delegation checks are safer when they require both an active agent record and an active wallet link owned by the target policy owner; either signal alone is insufficient.
+- Root cause addressed: Controller-only creation and principal-only checks allowed policy creation without proving owner-account linkage in the wallet model.
+- Practical solution: Add a centralized guard that validates owner account existence, wallet-agent linkage, and active status, then persist policy provenance (`created_by`, `created_by_delegated_agent`) to support deterministic lifecycle and UI handling.
+
+## 2026-02-16 - SDK reliability improves with explicit actor injection and variant normalization
+
+- Context: Added a new `agent-wallet-sdk` TypeScript package and OpenClaw-compatible skill/CLI scaffolding.
+- Learning: Keeping canister transport injectable (`actor` / `createActor`) while centralizing Candid option/variant normalization in one client layer makes SDK tests deterministic and avoids framework-specific parsing drift.
+- Root cause addressed: Without a single normalization boundary, each helper (`x402`, transfer, callbacks) would re-implement variant parsing and produce inconsistent status/decision handling.
+- Practical solution: Introduce `AgentWalletCanisterClient` as the only Candid translation layer, test it directly, and keep higher-level engines (`X402PaymentEngine`, EVM actions, skill CLI) on normalized SDK types.
+
+## 2026-02-16 - Wallet invite operations should stay agent-named while becoming wallet-scoped
+
+- Context: Added wallet-owner invite lifecycle UX and secret handling improvements while preserving existing API naming.
+- Learning: Keeping `create_agent_invite`/`claim_agent_invite` as the canonical methods avoids API churn, but the payload must carry `wallet_id` and owner-scoped listing (`list_my_agent_invites`) to support practical wallet onboarding.
+- Root cause addressed: Introducing parallel wallet-invite endpoint names created unnecessary surface-area duplication and client confusion without adding capability.
+- Practical solution: Keep agent-named endpoints, make wallet linkage explicit through `CreateAgentInviteInput.wallet_id`, add owner-scoped invite lifecycle query, and harden frontend secret UX with copy-once plus timed redaction.
+
+## 2026-02-16 - Default-wallet signup and wallet-id derivation require invite-linked agent binding
+
+- Context: Implemented onboarding alignment from `docs/design/multitenant-user-wallet-plan.md` where signup auto-creates a default wallet, wallet creation no longer asks for agent principal, and signing/address derivation is wallet-id based.
+- Learning: When wallets are created before agent identity is known, request execution must fail closed on unlinked wallets and agent-linking must happen through a wallet-scoped invite flow that can also bind already-registered agent principals.
+- Root cause addressed: Existing flow coupled wallet creation and key derivation to `agent_principal`, forcing awkward UX and breaking when the principal is unavailable at creation time.
+- Practical solution: Make `AgentWallet.agent_principal` optional, auto-create a default wallet in `register_user`, derive keys by `wallet_id`, and allow `create_agent_invite`/`claim_agent_invite` wallet linkage while preserving deterministic ownership and policy checks.
+
 ## 2026-02-15 - PR5-PR8 wallet hard-cut requires wallet-scoped keys plus frontend context bootstrap
 
 - Context: Implemented slices PR5 through PR8 of `docs/design/multitenant-user-wallet-plan.md`.

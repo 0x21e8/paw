@@ -1267,6 +1267,16 @@ pub fn list_pending_invite_ids() -> Vec<String> {
     })
 }
 
+pub fn list_invite_ids() -> Vec<String> {
+    INVITES.with(|invites| {
+        invites
+            .borrow()
+            .iter()
+            .map(|entry| entry.key().clone())
+            .collect()
+    })
+}
+
 pub fn insert_user(user: HumanUser) {
     USER_BY_PRINCIPAL.with(|index| {
         index
@@ -1299,17 +1309,44 @@ pub fn insert_wallet(wallet: AgentWallet) {
             .borrow_mut()
             .insert(wallet.wallet_id.clone(), wallet.owner_principal.to_text());
     });
-    WALLET_AGENT_PRINCIPAL_INDEX.with(|index| {
-        index
-            .borrow_mut()
-            .insert(wallet.agent_principal.to_text(), wallet.wallet_id.clone());
-    });
+    if let Some(agent_principal) = wallet.agent_principal.as_ref() {
+        WALLET_AGENT_PRINCIPAL_INDEX.with(|index| {
+            index
+                .borrow_mut()
+                .insert(agent_principal.to_text(), wallet.wallet_id.clone());
+        });
+    }
     OWNER_WALLET_INDEX.with(|index| {
         index.borrow_mut().insert(
             owner_wallet_index_key(&wallet.owner_principal, &wallet.wallet_id),
             true,
         );
     });
+    WALLETS.with(|wallets| {
+        wallets
+            .borrow_mut()
+            .insert(wallet.wallet_id.clone(), wallet);
+    });
+}
+
+pub fn update_wallet(wallet: AgentWallet) {
+    let previous = get_wallet(&wallet.wallet_id);
+    if let Some(previous_wallet) = previous {
+        if let Some(previous_agent) = previous_wallet.agent_principal {
+            WALLET_AGENT_PRINCIPAL_INDEX.with(|index| {
+                index.borrow_mut().remove(&previous_agent.to_text());
+            });
+        }
+    }
+
+    if let Some(agent_principal) = wallet.agent_principal.as_ref() {
+        WALLET_AGENT_PRINCIPAL_INDEX.with(|index| {
+            index
+                .borrow_mut()
+                .insert(agent_principal.to_text(), wallet.wallet_id.clone());
+        });
+    }
+
     WALLETS.with(|wallets| {
         wallets
             .borrow_mut()
@@ -1723,6 +1760,8 @@ mod tests {
         let head = PolicyHead {
             policy_id: policy_id.clone(),
             owner_id: principal(7),
+            created_by: principal(7),
+            created_by_delegated_agent: false,
             chain_type: ChainType::Evm,
             status: PolicyLifecycleStatus::Active,
             active_version: 1,
@@ -1736,6 +1775,7 @@ mod tests {
             version: 1,
             spec: empty_spec(),
             created_by: principal(7),
+            created_by_delegated_agent: false,
             created_at_ns: 10,
         });
 

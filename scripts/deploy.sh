@@ -4,37 +4,106 @@ set -euo pipefail
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
 BACKEND_WASM_PATH="${PROJECT_ROOT}/.icp/cache/artifacts/backend"
+CHAIN_KEY_TESTING_CANISTER_ID="vrqyr-saaaa-aaaan-qzn4q-cai"
 
 usage() {
   cat <<'EOF'
-Usage: scripts/deploy-local.sh [options]
+Usage: scripts/deploy.sh [options]
 
-Deploy frontend and backend canisters to a running local ICP network.
+Deploy frontend and backend canisters to local or public ICP networks.
 
 Backend install modes:
   - install/reinstall expects InitArgs
-  - upgrade expects post_upgrade args (defaults to `opt RuntimeConfigInput` disabling signup invite code)
+  - upgrade expects post_upgrade args (defaults to profile-specific RuntimeConfigInput)
 
 Options:
-  --environment <name>            ICP environment (default: local)
+  --environment <name>            ICP environment/network name (default: local)
+  --profile <name>                Deployment profile: local|playground|production
+                                  Default by environment:
+                                    local        -> local
+                                    playground   -> playground
+                                    ic           -> production
+                                    anything else -> production
+  --public-playground             Shortcut for --environment playground --profile playground
   --backend-mode <mode>           auto|install|reinstall|upgrade (default: auto)
   --reinstall-backend             Shortcut for --backend-mode reinstall
   --approver <principal>          Approver principal for generated InitArgs (repeatable)
   --init-args-file <path>         File with backend InitArgs (Candid text or hex)
-  --upgrade-args <value-or-path>  Upgrade args for backend (default: disable signup invite code)
+  --upgrade-args <value-or-path>  Upgrade args for backend (overrides profile default)
   -h, --help                      Show this help message
 EOF
 }
 
 environment="local"
+profile=""
 backend_mode="auto"
 reinstall_backend="false"
 init_args_file=""
-upgrade_args="(opt record { require_signup_invite_code = opt false })"
+upgrade_args=""
+custom_upgrade_args="false"
 declare -a approvers=()
+
+declare -A PROFILE_REQUIRE_SIGNUP=(
+  [local]="opt false"
+  [playground]="opt false"
+  [production]="opt true"
+)
+
+declare -A PROFILE_ECDSA_KEY_NAME=(
+  [local]="dfx_test_key"
+  [playground]="insecure_test_key_1"
+  [production]="key_1"
+)
+
+declare -A PROFILE_SIGNING_BACKEND=(
+  [local]='opt variant { ManagementCanister }'
+  [playground]="opt variant { ChainKeyTestingCanister = record { canister_id = principal \"${CHAIN_KEY_TESTING_CANISTER_ID}\" } }"
+  [production]='opt variant { ManagementCanister }'
+)
 
 is_anonymous_principal() {
   [[ "$1" == "2vxsx-fae" ]]
+}
+
+resolve_default_profile() {
+  case "$1" in
+    local)
+      echo "local"
+      ;;
+    playground)
+      echo "playground"
+      ;;
+    ic)
+      echo "production"
+      ;;
+    *)
+      echo "production"
+      ;;
+  esac
+}
+
+validate_profile() {
+  case "$1" in
+    local|playground|production)
+      ;;
+    *)
+      echo "Invalid --profile: $1" >&2
+      echo "Expected one of: local, playground, production" >&2
+      exit 1
+      ;;
+  esac
+}
+
+build_runtime_config_input() {
+  local selected_profile="$1"
+  local signup_default="${PROFILE_REQUIRE_SIGNUP[$selected_profile]}"
+  local ecdsa_key_name="${PROFILE_ECDSA_KEY_NAME[$selected_profile]}"
+  local signing_backend="${PROFILE_SIGNING_BACKEND[$selected_profile]}"
+
+  printf 'record { require_signup_invite_code = %s; ecdsa_key_name = opt "%s"; signing_backend = %s; }' \
+    "${signup_default}" \
+    "${ecdsa_key_name}" \
+    "${signing_backend}"
 }
 
 while [[ $# -gt 0 ]]; do
@@ -42,6 +111,15 @@ while [[ $# -gt 0 ]]; do
     --environment)
       environment="$2"
       shift 2
+      ;;
+    --profile)
+      profile="$2"
+      shift 2
+      ;;
+    --public-playground)
+      environment="playground"
+      profile="playground"
+      shift
       ;;
     --backend-mode)
       backend_mode="$2"
@@ -61,6 +139,7 @@ while [[ $# -gt 0 ]]; do
       ;;
     --upgrade-args)
       upgrade_args="$2"
+      custom_upgrade_args="true"
       shift 2
       ;;
     -h|--help)
@@ -74,6 +153,15 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+if [[ -z "${profile}" ]]; then
+  profile="$(resolve_default_profile "${environment}")"
+fi
+validate_profile "${profile}"
+
+if [[ "${custom_upgrade_args}" == "false" ]]; then
+  upgrade_args="(opt $(build_runtime_config_input "${profile}"))"
+fi
 
 if [[ "${reinstall_backend}" == "true" ]]; then
   if [[ "${backend_mode}" != "auto" && "${backend_mode}" != "reinstall" ]]; then
@@ -98,8 +186,12 @@ if [[ -n "${init_args_file}" && ! -f "${init_args_file}" ]]; then
   exit 1
 fi
 
-echo "Checking local network (${environment})..."
-icp network status -e "${environment}" >/dev/null
+if [[ "${environment}" == "local" ]]; then
+  echo "Checking local network (${environment})..."
+  icp network status -e "${environment}" >/dev/null
+else
+  echo "Skipping explicit local network health check for environment ${environment}."
+fi
 
 echo "Ensuring canisters exist..."
 icp canister create backend -e "${environment}"
@@ -130,6 +222,8 @@ fi
 build_init_args() {
   local principal
   local candid="(record { approvers = vec {"
+  local runtime_config_input
+  runtime_config_input="$(build_runtime_config_input "${profile}")"
 
   if [[ "${#approvers[@]}" -eq 0 ]]; then
     principal="$(icp identity principal)"
@@ -149,7 +243,7 @@ build_init_args() {
     candid+=" principal \"${principal}\";"
   done
 
-  candid+=" }; config = opt record { require_signup_invite_code = opt false; }; })"
+  candid+=" }; config = opt ${runtime_config_input}; })"
   printf '%s' "${candid}"
 }
 
@@ -171,7 +265,7 @@ case "${resolved_mode}" in
     ;;
 esac
 
-echo "Installing backend (mode=${resolved_mode})..."
+echo "Installing backend (mode=${resolved_mode}, profile=${profile}, environment=${environment})..."
 icp canister install backend \
   -e "${environment}" \
   -m "${resolved_mode}" \

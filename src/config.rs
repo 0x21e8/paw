@@ -1,10 +1,10 @@
-use candid::CandidType;
+use candid::{CandidType, Principal};
 use serde::{Deserialize, Serialize};
 
 use crate::domain::x402::X402Capability;
 
 pub const DEFAULT_ALLOWED_X402_NETWORKS: [&str; 2] = ["eip155:8453", "eip155:84532"];
-pub const DEFAULT_ECDSA_KEY_NAME_CANDIDATES: [&str; 3] = ["key_1", "test_key_1", "dfx_test_key"];
+pub const DEFAULT_ECDSA_KEY_NAME: &str = "key_1";
 pub const DEFAULT_TRUSTED_FACILITATOR_URL: &str = "https://facilitator.example";
 pub const DEFAULT_MAX_X402_PAYMENT_REQUIRED_HEADER_BYTES: u32 = 16 * 1024;
 pub const DEFAULT_MAX_X402_PAYMENT_HEADER_BYTES: u32 = 2 * 1024;
@@ -36,9 +36,16 @@ pub struct FacilitatorCapabilityEntryInput {
 }
 
 #[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub enum SigningBackend {
+    ManagementCanister,
+    ChainKeyTestingCanister { canister_id: Principal },
+}
+
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct RuntimeConfig {
     pub allowed_x402_networks: Vec<String>,
-    pub ecdsa_key_name_candidates: Vec<String>,
+    pub ecdsa_key_name: String,
+    pub signing_backend: SigningBackend,
     pub facilitator_capabilities: Vec<FacilitatorCapabilityEntry>,
     pub max_x402_payment_required_header_bytes: u32,
     pub max_x402_payment_header_bytes: u32,
@@ -67,10 +74,8 @@ impl Default for RuntimeConfig {
                 .iter()
                 .map(|network| network.to_string())
                 .collect(),
-            ecdsa_key_name_candidates: DEFAULT_ECDSA_KEY_NAME_CANDIDATES
-                .iter()
-                .map(|name| name.to_string())
-                .collect(),
+            ecdsa_key_name: DEFAULT_ECDSA_KEY_NAME.to_string(),
+            signing_backend: SigningBackend::ManagementCanister,
             facilitator_capabilities: vec![FacilitatorCapabilityEntry {
                 url: DEFAULT_TRUSTED_FACILITATOR_URL.to_string(),
                 capabilities: DEFAULT_ALLOWED_X402_NETWORKS
@@ -106,7 +111,8 @@ impl Default for RuntimeConfig {
 #[derive(CandidType, Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 pub struct RuntimeConfigInput {
     pub allowed_x402_networks: Option<Vec<String>>,
-    pub ecdsa_key_name_candidates: Option<Vec<String>>,
+    pub ecdsa_key_name: Option<String>,
+    pub signing_backend: Option<SigningBackend>,
     pub facilitator_capabilities: Option<Vec<FacilitatorCapabilityEntryInput>>,
     pub max_x402_payment_required_header_bytes: Option<u32>,
     pub max_x402_payment_header_bytes: Option<u32>,
@@ -138,8 +144,11 @@ impl RuntimeConfig {
         if let Some(networks) = input.allowed_x402_networks {
             config.allowed_x402_networks = normalize_list(networks);
         }
-        if let Some(names) = input.ecdsa_key_name_candidates {
-            config.ecdsa_key_name_candidates = normalize_list(names);
+        if let Some(name) = input.ecdsa_key_name {
+            config.ecdsa_key_name = name.trim().to_string();
+        }
+        if let Some(backend) = input.signing_backend {
+            config.signing_backend = backend;
         }
         if let Some(entries) = input.facilitator_capabilities {
             config.facilitator_capabilities = normalize_facilitator_capabilities(entries);
@@ -208,8 +217,8 @@ impl RuntimeConfig {
             return Err("allowed_x402_networks cannot be empty".to_string());
         }
 
-        if self.ecdsa_key_name_candidates.is_empty() {
-            return Err("ecdsa_key_name_candidates cannot be empty".to_string());
+        if self.ecdsa_key_name.is_empty() {
+            return Err("ecdsa_key_name cannot be empty".to_string());
         }
 
         if self.facilitator_capabilities.is_empty() {
@@ -331,7 +340,9 @@ fn normalize_facilitator_capabilities(
 
 #[cfg(test)]
 mod tests {
-    use super::{RuntimeConfig, RuntimeConfigInput};
+    use candid::Principal;
+
+    use super::{RuntimeConfig, RuntimeConfigInput, SigningBackend};
 
     #[test]
     fn default_config_is_valid() {
@@ -344,6 +355,11 @@ mod tests {
     fn input_overrides_defaults() {
         let config = RuntimeConfig::from_input(Some(RuntimeConfigInput {
             allowed_x402_networks: Some(vec!["eip155:1".to_string()]),
+            ecdsa_key_name: Some("test_key_1".to_string()),
+            signing_backend: Some(SigningBackend::ChainKeyTestingCanister {
+                canister_id: Principal::from_text("rrkah-fqaaa-aaaaa-aaaaq-cai")
+                    .expect("valid principal"),
+            }),
             dedup_retention_ns: Some(10),
             replay_retention_ns: Some(20),
             read_apis_public: Some(false),
@@ -353,6 +369,14 @@ mod tests {
         .expect("config override should pass");
 
         assert_eq!(config.allowed_x402_networks, vec!["eip155:1".to_string()]);
+        assert_eq!(config.ecdsa_key_name, "test_key_1");
+        assert_eq!(
+            config.signing_backend,
+            SigningBackend::ChainKeyTestingCanister {
+                canister_id: Principal::from_text("rrkah-fqaaa-aaaaa-aaaaq-cai")
+                    .expect("valid principal"),
+            }
+        );
         assert_eq!(config.dedup_retention_ns, 10);
         assert_eq!(config.replay_retention_ns, 20);
         assert!(!config.read_apis_public);
@@ -368,5 +392,16 @@ mod tests {
         .expect_err("empty network list should fail");
 
         assert_eq!(err, "allowed_x402_networks cannot be empty");
+    }
+
+    #[test]
+    fn empty_ecdsa_key_name_is_rejected() {
+        let err = RuntimeConfig::from_input(Some(RuntimeConfigInput {
+            ecdsa_key_name: Some("   ".to_string()),
+            ..RuntimeConfigInput::default()
+        }))
+        .expect_err("empty key name should fail");
+
+        assert_eq!(err, "ecdsa_key_name cannot be empty");
     }
 }

@@ -20,6 +20,8 @@ use crate::api::dto::{
     X402PaymentFailureSource, X402PaymentResult,
 };
 use crate::api::pagination::{resolve_pagination, DEFAULT_PAGE_LIMIT};
+#[cfg(not(test))]
+use crate::config::SigningBackend;
 use crate::config::{RuntimeConfig, RuntimeConfigInput};
 use crate::domain::agent::{
     build_invite_secret, build_signup_invite_code, hash_invite_secret, hash_signup_invite_code,
@@ -2334,13 +2336,109 @@ fn ethereum_address_from_sec1_pubkey(public_key: &[u8]) -> ApiResult<String> {
 }
 
 #[cfg(not(test))]
-fn is_invalid_ecdsa_key_error(error: &ic_cdk::call::Error) -> bool {
-    match error {
-        ic_cdk::call::Error::CallRejected(rejected) => {
-            let message = rejected.reject_message().to_ascii_lowercase();
-            message.contains("invalid") && message.contains("key")
+async fn fetch_ecdsa_public_key(
+    runtime_config: &RuntimeConfig,
+    derivation_path: Vec<Vec<u8>>,
+) -> ApiResult<Vec<u8>> {
+    let args = ic_cdk::management_canister::EcdsaPublicKeyArgs {
+        canister_id: None,
+        derivation_path,
+        key_id: ic_cdk::management_canister::EcdsaKeyId {
+            curve: ic_cdk::management_canister::EcdsaCurve::Secp256k1,
+            name: runtime_config.ecdsa_key_name.clone(),
+        },
+    };
+
+    match &runtime_config.signing_backend {
+        SigningBackend::ManagementCanister => {
+            let result = ic_cdk::management_canister::ecdsa_public_key(&args)
+                .await
+                .map_err(|error| {
+                    ApiError::new(
+                        ReasonCode::SIGNING_FAILED,
+                        format!("failed to derive wallet address: {error:?}"),
+                    )
+                })?;
+            Ok(result.public_key)
         }
-        _ => false,
+        SigningBackend::ChainKeyTestingCanister { canister_id } => {
+            let result: ic_cdk::management_canister::EcdsaPublicKeyResult =
+                ic_cdk::call::Call::unbounded_wait(canister_id.to_owned(), "ecdsa_public_key")
+                    .with_arg(&args)
+                    .await
+                    .map_err(|error| {
+                        ApiError::new(
+                            ReasonCode::SIGNING_FAILED,
+                            format!(
+                                "failed to derive wallet address via chain-key testing canister: {error:?}"
+                            ),
+                        )
+                    })?
+                    .candid()
+                    .map_err(|error| {
+                        ApiError::new(
+                            ReasonCode::SIGNING_FAILED,
+                            format!(
+                                "failed to decode chain-key testing canister ecdsa_public_key response: {error:?}"
+                            ),
+                        )
+                    })?;
+            Ok(result.public_key)
+        }
+    }
+}
+
+#[cfg(not(test))]
+async fn sign_with_ecdsa(
+    runtime_config: &RuntimeConfig,
+    derivation_path: Vec<Vec<u8>>,
+    message_hash: &[u8; 32],
+) -> ApiResult<Vec<u8>> {
+    let args = ic_cdk::management_canister::SignWithEcdsaArgs {
+        message_hash: message_hash.to_vec(),
+        derivation_path,
+        key_id: ic_cdk::management_canister::EcdsaKeyId {
+            curve: ic_cdk::management_canister::EcdsaCurve::Secp256k1,
+            name: runtime_config.ecdsa_key_name.clone(),
+        },
+    };
+
+    match &runtime_config.signing_backend {
+        SigningBackend::ManagementCanister => {
+            let result = ic_cdk::management_canister::sign_with_ecdsa(&args)
+                .await
+                .map_err(|error| {
+                    ApiError::new(
+                        ReasonCode::SIGNING_FAILED,
+                        format!("failed to sign message hash: {error:?}"),
+                    )
+                })?;
+            Ok(result.signature)
+        }
+        SigningBackend::ChainKeyTestingCanister { canister_id } => {
+            let result: ic_cdk::management_canister::SignWithEcdsaResult =
+                ic_cdk::call::Call::unbounded_wait(canister_id.to_owned(), "sign_with_ecdsa")
+                    .with_arg(&args)
+                    .await
+                    .map_err(|error| {
+                        ApiError::new(
+                            ReasonCode::SIGNING_FAILED,
+                            format!(
+                                "failed to sign message hash via chain-key testing canister: {error:?}"
+                            ),
+                        )
+                    })?
+                    .candid()
+                    .map_err(|error| {
+                        ApiError::new(
+                            ReasonCode::SIGNING_FAILED,
+                            format!(
+                                "failed to decode chain-key testing canister sign_with_ecdsa response: {error:?}"
+                            ),
+                        )
+                    })?;
+            Ok(result.signature)
+        }
     }
 }
 
@@ -2349,38 +2447,8 @@ async fn derive_wallet_evm_address(wallet_id: &str) -> ApiResult<String> {
     {
         let derivation_path = wallet_derivation_path(wallet_id);
         let runtime_config = store::runtime_config();
-        let mut last_error: Option<String> = None;
-
-        for key_name in &runtime_config.ecdsa_key_name_candidates {
-            let args = ic_cdk::management_canister::EcdsaPublicKeyArgs {
-                canister_id: None,
-                derivation_path: derivation_path.clone(),
-                key_id: ic_cdk::management_canister::EcdsaKeyId {
-                    curve: ic_cdk::management_canister::EcdsaCurve::Secp256k1,
-                    name: key_name.clone(),
-                },
-            };
-
-            match ic_cdk::management_canister::ecdsa_public_key(&args).await {
-                Ok(result) => return ethereum_address_from_sec1_pubkey(&result.public_key),
-                Err(error) => {
-                    if is_invalid_ecdsa_key_error(&error) {
-                        last_error = Some(format!("{error:?}"));
-                        continue;
-                    }
-
-                    return Err(ApiError::new(
-                        ReasonCode::SIGNING_FAILED,
-                        format!("failed to derive wallet address: {error:?}"),
-                    ));
-                }
-            }
-        }
-
-        Err(ApiError::new(
-            ReasonCode::SIGNING_FAILED,
-            format!("failed to derive wallet address with available ECDSA keys: {last_error:?}"),
-        ))
+        let public_key = fetch_ecdsa_public_key(&runtime_config, derivation_path).await?;
+        ethereum_address_from_sec1_pubkey(&public_key)
     }
 
     #[cfg(test)]
@@ -2403,45 +2471,9 @@ async fn sign_message_hash_for_wallet(
     #[cfg(not(test))]
     {
         let derivation_path = wallet_derivation_path(wallet_id);
-        let mut last_error: Option<ic_cdk::management_canister::SignCallError> = None;
         let runtime_config = store::runtime_config();
-
-        for key_name in &runtime_config.ecdsa_key_name_candidates {
-            let args = ic_cdk::management_canister::SignWithEcdsaArgs {
-                message_hash: message_hash.to_vec(),
-                derivation_path: derivation_path.clone(),
-                key_id: ic_cdk::management_canister::EcdsaKeyId {
-                    curve: ic_cdk::management_canister::EcdsaCurve::Secp256k1,
-                    name: key_name.clone(),
-                },
-            };
-
-            match ic_cdk::management_canister::sign_with_ecdsa(&args).await {
-                Ok(result) => return Ok(format!("0x{}", hex_encode(&result.signature))),
-                Err(err) => {
-                    let invalid_key_name = matches!(
-                        &err,
-                        ic_cdk::management_canister::SignCallError::SignCostError(
-                            ic_cdk::api::SignCostError::InvalidKeyName
-                        )
-                    );
-
-                    if !invalid_key_name {
-                        return Err(ApiError::new(
-                            ReasonCode::SIGNING_FAILED,
-                            format!("failed to sign message hash: {err:?}"),
-                        ));
-                    }
-
-                    last_error = Some(err);
-                }
-            }
-        }
-
-        Err(ApiError::new(
-            ReasonCode::SIGNING_FAILED,
-            format!("failed to sign message hash with available ECDSA keys: {last_error:?}"),
-        ))
+        let signature = sign_with_ecdsa(&runtime_config, derivation_path, message_hash).await?;
+        Ok(format!("0x{}", hex_encode(&signature)))
     }
 
     #[cfg(test)]

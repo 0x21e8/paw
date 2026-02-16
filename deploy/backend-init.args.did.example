@@ -3,6 +3,10 @@
     approvers = vec {
       principal "rrkah-fqaaa-aaaaa-aaaaq-cai";
     };
-    config = null;
+    config = opt record {
+      require_signup_invite_code = opt false;
+      ecdsa_key_name = opt "dfx_test_key";
+      signing_backend = opt variant { ManagementCanister };
+    };
   }
 )

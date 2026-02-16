@@ -359,8 +359,8 @@ type Result_9 = variant {
 type RuntimeConfigInput = record {
   max_explanation_bytes : opt nat32;
   max_x402_payment_header_bytes : opt nat32;
-  ecdsa_key_name_candidates : opt vec text;
   max_agent_label_bytes : opt nat32;
+  ecdsa_key_name : opt text;
   allowed_x402_networks : opt vec text;
   replay_retention_ns : opt nat64;
   max_active_requests_per_agent : opt nat32;
@@ -370,6 +370,7 @@ type RuntimeConfigInput = record {
   max_x402_nonce_bytes : opt nat32;
   max_dedup_key_bytes : opt nat32;
   max_requests_per_minute_per_agent : opt nat32;
+  signing_backend : opt SigningBackend;
   max_invite_label_override_bytes : opt nat32;
   max_agent_metadata_bytes : opt nat32;
   max_callback_failure_reason_bytes : opt nat32;
@@ -384,6 +385,10 @@ type SetWalletPolicyBindingInput = record {
   wallet_id : text;
 };
 type SignedPayload = record { canonical_payload : text; signature_hex : text };
+type SigningBackend = variant {
+  ChainKeyTestingCanister : record { canister_id : principal };
+  ManagementCanister;
+};
 type SignupPolicyResponse = record { require_signup_invite_code : bool };
 type SimulatePolicyDecisionInput = record {
   method : text;

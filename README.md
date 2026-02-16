@@ -47,7 +47,7 @@ cargo clippy --all-targets --all-features -- -D warnings
 icp network start --background
 
 # Deploy frontend + backend (handles backend init/upgrade args)
-./scripts/deploy-local.sh --approver "<non-anonymous-principal>"
+./scripts/deploy.sh --approver "<non-anonymous-principal>"
 
 # Stop local network
 icp network stop
@@ -60,14 +60,18 @@ The backend canister has `init(args: InitArgs)` and requires non-anonymous appro
 `icp deploy` (all canisters) does not expose per-canister args on the command line in `icp-cli` `0.1`, so use:
 
 ```bash
-./scripts/deploy-local.sh --approver "<non-anonymous-principal>"
+./scripts/deploy.sh --approver "<non-anonymous-principal>"
 ```
 
 The script behavior is:
 - creates canisters if missing
 - deploys frontend
 - installs backend with `InitArgs` on first install
-- upgrades backend with `post_upgrade` args (`(null)` by default) on later deploys
+- upgrades backend with profile-specific `post_upgrade` args
+- applies explicit deploy profiles:
+  - `local`: management canister signing, key `dfx_test_key`, signup-gate disabled
+  - `playground`: chain-key testing canister signing (`vrqyr-saaaa-aaaan-qzn4q-cai`), key `insecure_test_key_1`, signup-gate disabled
+  - `production`: management canister signing, key `key_1`, signup-gate enabled
 
 Recommended reproducible setup is to store backend init args in a checked-in Candid file:
 
@@ -77,7 +81,11 @@ Recommended reproducible setup is to store backend init args in a checked-in Can
     approvers = vec {
       principal "rrkah-fqaaa-aaaaa-aaaaq-cai";
     };
-    config = null;
+    config = opt record {
+      require_signup_invite_code = opt false;
+      ecdsa_key_name = opt "dfx_test_key";
+      signing_backend = opt variant { ManagementCanister };
+    };
   }
 )
 ```
@@ -85,7 +93,19 @@ Recommended reproducible setup is to store backend init args in a checked-in Can
 Then deploy with:
 
 ```bash
-./scripts/deploy-local.sh --init-args-file ./deploy/backend-init.args.did.example
+./scripts/deploy.sh --init-args-file ./deploy/backend-init.args.did.example
+```
+
+Deploy directly to public playground-like environments with:
+
+```bash
+./scripts/deploy.sh --environment playground --approver "<non-anonymous-principal>"
+```
+
+Deploy with explicit production profile:
+
+```bash
+./scripts/deploy.sh --environment ic --profile production --approver "<non-anonymous-principal>"
 ```
 
 If your default identity is still anonymous (`2vxsx-fae`), create and select a named identity first:

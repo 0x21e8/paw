@@ -1,0 +1,26 @@
+{
+  "name": "@agent-wallet/sdk",
+  "version": "0.1.0",
+  "description": "TypeScript SDK for the Agent Wallet ICP canister",
+  "type": "module",
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "default": "./dist/src/index.js"
+    },
+    "./mcp": {
+      "types": "./dist/src/adapters/mcp.d.ts",
+      "default": "./dist/src/adapters/mcp.js"
+    }
+  },
+  "files": [
+    "dist",
+    "skill"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "npm run build && node --test test/*.test.mjs"
+  }
+}

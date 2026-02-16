@@ -9,8 +9,8 @@ use backend::domain::execution::GetSignedPayloadResponse;
 use backend::domain::request::RequestStatus;
 use candid::{encode_args, encode_one};
 use support::{
-    allow_transfer_spec, bind_agent_policy, create_policy, principal, query_call, register_agent,
-    setup_canister_with_config, transfer_intent, update_call,
+    allow_transfer_spec, bind_agent_policy, create_policy, link_wallet_agent_via_invite, principal,
+    query_call, setup_canister_with_config, transfer_intent, update_call,
 };
 
 #[test]
@@ -18,7 +18,6 @@ fn cross_tenant_request_actions_are_rejected_for_non_owner_even_if_they_own_anot
     let controller = principal(42);
     let owner = principal(10);
     let attacker = principal(11);
-    let attacker_wallet_agent = principal(12);
 
     let (pic, canister_id) = setup_canister_with_config(
         vec![],
@@ -69,22 +68,12 @@ fn cross_tenant_request_actions_are_rejected_for_non_owner_even_if_they_own_anot
         owner,
         allow_transfer_spec(1_000, false),
     );
-    let owner_wallet_agent = register_agent(&pic, canister_id, controller, attacker);
-    let _owner_binding = bind_agent_policy(
-        &pic,
-        canister_id,
-        controller,
-        &owner_wallet_agent.agent_id,
-        vec![owner_policy],
-    );
-
     let owner_wallet: ApiResult<CreateWalletResponse> = update_call(
         &pic,
         canister_id,
         owner,
         "create_wallet",
         encode_one(CreateWalletInput {
-            agent_principal: attacker,
             label: "owner-wallet".to_string(),
             metadata: None,
         })
@@ -93,6 +82,21 @@ fn cross_tenant_request_actions_are_rejected_for_non_owner_even_if_they_own_anot
     let owner_wallet = owner_wallet
         .expect("owner wallet creation should succeed")
         .wallet;
+    let claimed_owner_wallet = link_wallet_agent_via_invite(
+        &pic,
+        canister_id,
+        owner,
+        attacker,
+        &owner_wallet.wallet_id,
+        1_000_000,
+    );
+    let _owner_binding = bind_agent_policy(
+        &pic,
+        canister_id,
+        controller,
+        &claimed_owner_wallet.agent.agent_id,
+        vec![owner_policy],
+    );
 
     let attacker_wallet: ApiResult<CreateWalletResponse> = update_call(
         &pic,
@@ -100,7 +104,6 @@ fn cross_tenant_request_actions_are_rejected_for_non_owner_even_if_they_own_anot
         attacker,
         "create_wallet",
         encode_one(CreateWalletInput {
-            agent_principal: attacker_wallet_agent,
             label: "attacker-wallet".to_string(),
             metadata: None,
         })

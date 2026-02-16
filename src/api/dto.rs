@@ -31,6 +31,7 @@ pub struct RegisterUserInput {
 #[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct RegisterUserResponse {
     pub user: HumanUser,
+    pub default_wallet: AgentWallet,
 }
 
 #[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -45,7 +46,6 @@ pub struct SignupPolicyResponse {
 
 #[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct CreateWalletInput {
-    pub agent_principal: Principal,
     pub label: String,
     pub metadata: Option<String>,
 }
@@ -295,6 +295,7 @@ pub struct CreateAgentResponse {
 
 #[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct CreateAgentInviteInput {
+    pub wallet_id: Option<String>,
     pub expected_principal: Option<Principal>,
     pub label: Option<String>,
     pub metadata: Option<String>,

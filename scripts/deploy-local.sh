@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
+BACKEND_WASM_PATH="${PROJECT_ROOT}/.icp/cache/artifacts/backend"
+
 usage() {
   cat <<'EOF'
 Usage: scripts/deploy-local.sh [options]
@@ -9,7 +13,7 @@ Deploy frontend and backend canisters to a running local ICP network.
 
 Backend install modes:
   - install/reinstall expects InitArgs
-  - upgrade expects post_upgrade args (defaults to `(null)`)
+  - upgrade expects post_upgrade args (defaults to `opt RuntimeConfigInput` disabling signup invite code)
 
 Options:
   --environment <name>            ICP environment (default: local)
@@ -17,7 +21,7 @@ Options:
   --reinstall-backend             Shortcut for --backend-mode reinstall
   --approver <principal>          Approver principal for generated InitArgs (repeatable)
   --init-args-file <path>         File with backend InitArgs (Candid text or hex)
-  --upgrade-args <value-or-path>  Upgrade args for backend (default: (null))
+  --upgrade-args <value-or-path>  Upgrade args for backend (default: disable signup invite code)
   -h, --help                      Show this help message
 EOF
 }
@@ -26,7 +30,7 @@ environment="local"
 backend_mode="auto"
 reinstall_backend="false"
 init_args_file=""
-upgrade_args="(null)"
+upgrade_args="(opt record { require_signup_invite_code = opt false })"
 declare -a approvers=()
 
 is_anonymous_principal() {
@@ -104,6 +108,12 @@ icp canister create frontend -e "${environment}"
 echo "Building backend wasm..."
 icp build backend -e "${environment}"
 
+if [[ ! -f "${BACKEND_WASM_PATH}" ]]; then
+  echo "Backend WASM not found at ${BACKEND_WASM_PATH}." >&2
+  echo "Run from the project checkout and ensure 'icp build backend -e ${environment}' succeeds." >&2
+  exit 1
+fi
+
 echo "Deploying frontend..."
 icp deploy frontend -e "${environment}"
 
@@ -139,7 +149,7 @@ build_init_args() {
     candid+=" principal \"${principal}\";"
   done
 
-  candid+=" }; config = null; })"
+  candid+=" }; config = opt record { require_signup_invite_code = opt false; }; })"
   printf '%s' "${candid}"
 }
 
@@ -165,7 +175,7 @@ echo "Installing backend (mode=${resolved_mode})..."
 icp canister install backend \
   -e "${environment}" \
   -m "${resolved_mode}" \
-  --wasm .icp/cache/artifacts/backend \
+  --wasm "${BACKEND_WASM_PATH}" \
   --args "${backend_args}"
 
 echo "Deployment complete."

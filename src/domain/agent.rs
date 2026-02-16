@@ -76,6 +76,7 @@ pub struct AgentInvite {
     pub invite_id: String,
     pub secret_hash: String,
     pub created_by: Principal,
+    pub wallet_id: Option<String>,
     pub expected_principal: Option<Principal>,
     pub label: Option<String>,
     pub metadata: Option<String>,
@@ -93,6 +94,7 @@ pub struct AgentInvite {
 pub struct AgentInviteView {
     pub invite_id: String,
     pub created_by: Principal,
+    pub wallet_id: Option<String>,
     pub expected_principal: Option<Principal>,
     pub label: Option<String>,
     pub metadata: Option<String>,
@@ -119,7 +121,7 @@ pub struct HumanUser {
 pub struct AgentWallet {
     pub wallet_id: String,
     pub owner_principal: Principal,
-    pub agent_principal: Principal,
+    pub agent_principal: Option<Principal>,
     pub label: String,
     pub metadata: Option<String>,
     pub status: AgentStatus,
@@ -158,6 +160,7 @@ impl AgentInvite {
         AgentInviteView {
             invite_id: self.invite_id.clone(),
             created_by: self.created_by,
+            wallet_id: self.wallet_id.clone(),
             expected_principal: self.expected_principal,
             label: self.label.clone(),
             metadata: self.metadata.clone(),
@@ -392,6 +395,7 @@ mod tests {
             invite_id: "inv-00000000000000000001".to_string(),
             secret_hash: "0xabc".to_string(),
             created_by: Principal::anonymous(),
+            wallet_id: None,
             expected_principal: None,
             label: None,
             metadata: None,

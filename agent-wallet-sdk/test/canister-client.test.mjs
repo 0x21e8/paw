@@ -1,0 +1,123 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+
+import { AgentWalletCanisterClient } from "../dist/src/canister-client.js";
+import { CanisterError } from "../dist/src/errors.js";
+
+test("submitX402PaymentRequest normalizes variants", async () => {
+  const client = new AgentWalletCanisterClient({
+    actor: {
+      async submit_x402_payment_request() {
+        return {
+          Ok: {
+            request_id: "req-1",
+            status: { PendingApproval: null },
+            policy_decision: { Escalate: null },
+            policy_explain: {
+              decision: { Escalate: null },
+              evaluated_policies: ["p1"],
+              failed_conditions: [],
+              matched_rules: ["r1"],
+              reason_code: "ESCALATE"
+            }
+          }
+        };
+      }
+    }
+  });
+
+  const result = await client.submitX402PaymentRequest({
+    walletId: "wallet-1",
+    explanation: "x402",
+    paymentRequiredHeader: "{}",
+    resourceOrigin: "https://api.example.com",
+    facilitatorUrl: "https://facilitator"
+  });
+
+  assert.equal(result.requestId, "req-1");
+  assert.equal(result.status, "PendingApproval");
+  assert.equal(result.policyDecision, "Escalate");
+  assert.equal(result.policyExplain.reasonCode, "ESCALATE");
+});
+
+test("submitX402PaymentRequest maps canister error", async () => {
+  const client = new AgentWalletCanisterClient({
+    actor: {
+      async submit_x402_payment_request() {
+        return {
+          Err: {
+            reason_code: "POLICY_DENIED",
+            message: "denied"
+          }
+        };
+      }
+    }
+  });
+
+  await assert.rejects(
+    () =>
+      client.submitX402PaymentRequest({
+        walletId: "wallet-1",
+        explanation: "x402",
+        paymentRequiredHeader: "{}",
+        resourceOrigin: "https://api.example.com",
+        facilitatorUrl: "https://facilitator"
+      }),
+    (error) => {
+      assert.ok(error instanceof CanisterError);
+      assert.equal(error.reasonCode, "POLICY_DENIED");
+      return true;
+    }
+  );
+});
+
+test("getRequest unwraps option fields", async () => {
+  const client = new AgentWalletCanisterClient({
+    actor: {
+      async get_request() {
+        return {
+          Ok: {
+            request: {
+              id: "r1",
+              status: { Created: null },
+              policy_decision: { AutoApprove: null },
+              terminal_block_number: [321n],
+              explanation: "explain",
+              signed_payload: [],
+              terminal_reason: [],
+              agent_principal: "aaaaa-aa",
+              updated_at_ns: 2n,
+              x402_payment: [],
+              policy_explain: {
+                decision: { AutoApprove: null },
+                evaluated_policies: [],
+                failed_conditions: [],
+                matched_rules: [],
+                reason_code: "AUTO"
+              },
+              spend_hold_released_at_ns: [],
+              created_at_ns: 1n,
+              intent: {
+                evm: { Transfer: { to: "0x1", token: [], amount: "1" } },
+                method: "evm_transfer",
+                chain_id: 8453n
+              },
+              dedup_key: [],
+              tx_hash: ["0xabc"],
+              wallet_id: "wallet-1",
+              submitted_by: "aaaaa-aa"
+            },
+            audit_events_total: 0n,
+            audit_events: []
+          }
+        };
+      }
+    }
+  });
+
+  const result = await client.getRequest("r1");
+  assert.equal(result.request.status, "Created");
+  assert.equal(result.request.txHash, "0xabc");
+  assert.equal(result.request.terminalBlockNumber, 321n);
+  assert.equal(result.request.dedupKey, undefined);
+});

@@ -37,7 +37,6 @@ fn same_user_wallets_get_distinct_evm_addresses() {
         user,
         "create_wallet",
         encode_one(CreateWalletInput {
-            agent_principal: principal(20),
             label: "wallet-a".to_string(),
             metadata: None,
         })
@@ -53,7 +52,6 @@ fn same_user_wallets_get_distinct_evm_addresses() {
         user,
         "create_wallet",
         encode_one(CreateWalletInput {
-            agent_principal: principal(21),
             label: "wallet-b".to_string(),
             metadata: None,
         })

@@ -65,11 +65,13 @@ export const idlFactory = ({ IDL }) => {
   const PolicyHead = IDL.Record({
     'status' : PolicyLifecycleStatus,
     'updated_at_ns' : IDL.Nat64,
+    'created_by' : IDL.Principal,
     'created_at_ns' : IDL.Nat64,
     'owner_id' : IDL.Principal,
     'chain_type' : ChainType,
     'policy_id' : IDL.Text,
     'active_version' : IDL.Nat64,
+    'created_by_delegated_agent' : IDL.Bool,
   });
   const Result_1 = IDL.Variant({ 'Ok' : PolicyHead, 'Err' : ApiError });
   const ApprovalDecision = IDL.Variant({
@@ -238,6 +240,7 @@ export const idlFactory = ({ IDL }) => {
     'label' : IDL.Opt(IDL.Text),
     'policy_binding' : IDL.Opt(IDL.Text),
     'expires_at_ns' : IDL.Nat64,
+    'wallet_id' : IDL.Opt(IDL.Text),
   });
   const CreateAgentInviteResponse = IDL.Record({
     'status' : InviteStatus,
@@ -260,6 +263,7 @@ export const idlFactory = ({ IDL }) => {
     'created_at_ns' : IDL.Nat64,
     'version' : IDL.Nat64,
     'policy_id' : IDL.Text,
+    'created_by_delegated_agent' : IDL.Bool,
   });
   const CreatePolicyResponse = IDL.Record({
     'head' : PolicyHead,
@@ -284,14 +288,13 @@ export const idlFactory = ({ IDL }) => {
   });
   const CreateWalletInput = IDL.Record({
     'metadata' : IDL.Opt(IDL.Text),
-    'agent_principal' : IDL.Principal,
     'label' : IDL.Text,
   });
   const AgentWallet = IDL.Record({
     'status' : AgentStatus,
     'evm_address' : IDL.Text,
     'metadata' : IDL.Opt(IDL.Text),
-    'agent_principal' : IDL.Principal,
+    'agent_principal' : IDL.Opt(IDL.Principal),
     'updated_at_ns' : IDL.Nat64,
     'label' : IDL.Text,
     'created_at_ns' : IDL.Nat64,
@@ -328,6 +331,7 @@ export const idlFactory = ({ IDL }) => {
     'policy_binding' : IDL.Opt(IDL.Text),
     'revoked_at_ns' : IDL.Opt(IDL.Nat64),
     'expires_at_ns' : IDL.Nat64,
+    'wallet_id' : IDL.Opt(IDL.Text),
   });
   const GetInviteResponse = IDL.Record({ 'invite' : AgentInviteView });
   const Result_13 = IDL.Variant({ 'Ok' : GetInviteResponse, 'Err' : ApiError });
@@ -463,6 +467,14 @@ export const idlFactory = ({ IDL }) => {
   });
   const GetWalletResponse = IDL.Record({ 'wallet' : AgentWallet });
   const Result_18 = IDL.Variant({ 'Ok' : GetWalletResponse, 'Err' : ApiError });
+  const ListInvitesResponse = IDL.Record({
+    'total' : IDL.Nat64,
+    'items' : IDL.Vec(AgentInviteView),
+  });
+  const Result_19 = IDL.Variant({
+    'Ok' : ListInvitesResponse,
+    'Err' : ApiError,
+  });
   const ListWalletsResponse = IDL.Record({
     'total' : IDL.Nat64,
     'items' : IDL.Vec(AgentWallet),
@@ -476,10 +488,6 @@ export const idlFactory = ({ IDL }) => {
   const ListPendingApprovalsResponse = IDL.Record({
     'total' : IDL.Nat64,
     'items' : IDL.Vec(PendingApprovalItem),
-  });
-  const ListInvitesResponse = IDL.Record({
-    'total' : IDL.Nat64,
-    'items' : IDL.Vec(AgentInviteView),
   });
   const ListPoliciesResponse = IDL.Record({
     'total' : IDL.Nat64,
@@ -507,7 +515,7 @@ export const idlFactory = ({ IDL }) => {
     'total' : IDL.Nat64,
     'items' : IDL.Vec(UserSignupInviteView),
   });
-  const Result_19 = IDL.Variant({
+  const Result_20 = IDL.Variant({
     'Ok' : ListUserSignupInviteCodesResponse,
     'Err' : ApiError,
   });
@@ -515,7 +523,7 @@ export const idlFactory = ({ IDL }) => {
     'total' : IDL.Nat64,
     'items' : IDL.Vec(AgentWalletRequest),
   });
-  const Result_20 = IDL.Variant({
+  const Result_21 = IDL.Variant({
     'Ok' : ListWalletRequestsResponse,
     'Err' : ApiError,
   });
@@ -523,7 +531,15 @@ export const idlFactory = ({ IDL }) => {
     'invite_code' : IDL.Opt(IDL.Text),
     'display_name' : IDL.Opt(IDL.Text),
   });
-  const Result_21 = IDL.Variant({ 'Ok' : InviteStatus, 'Err' : ApiError });
+  const RegisterUserResponse = IDL.Record({
+    'user' : HumanUser,
+    'default_wallet' : AgentWallet,
+  });
+  const Result_22 = IDL.Variant({
+    'Ok' : RegisterUserResponse,
+    'Err' : ApiError,
+  });
+  const Result_23 = IDL.Variant({ 'Ok' : InviteStatus, 'Err' : ApiError });
   const SetAgentPolicyBindingInput = IDL.Record({
     'policy_ids' : IDL.Vec(IDL.Text),
     'agent_id' : IDL.Text,
@@ -533,7 +549,7 @@ export const idlFactory = ({ IDL }) => {
     'policy_ids' : IDL.Vec(IDL.Text),
     'intent' : RequestIntent,
   });
-  const Result_22 = IDL.Variant({ 'Ok' : PolicyExplain, 'Err' : ApiError });
+  const Result_24 = IDL.Variant({ 'Ok' : PolicyExplain, 'Err' : ApiError });
   const SubmitAgentWalletRequestInput = IDL.Record({
     'explanation' : IDL.Text,
     'intent' : RequestIntent,
@@ -546,7 +562,7 @@ export const idlFactory = ({ IDL }) => {
     'policy_decision' : PolicyDecision,
     'policy_explain' : PolicyExplain,
   });
-  const Result_23 = IDL.Variant({
+  const Result_25 = IDL.Variant({
     'Ok' : SubmitAgentWalletRequestResponse,
     'Err' : ApiError,
   });
@@ -559,7 +575,7 @@ export const idlFactory = ({ IDL }) => {
   const SubmitPolicyChangeResponse = IDL.Record({
     'change_request' : PolicyChangeRequestRecord,
   });
-  const Result_24 = IDL.Variant({
+  const Result_26 = IDL.Variant({
     'Ok' : SubmitPolicyChangeResponse,
     'Err' : ApiError,
   });
@@ -654,6 +670,11 @@ export const idlFactory = ({ IDL }) => {
     'get_signed_payload' : IDL.Func([IDL.Text], [Result_17], []),
     'get_signup_policy' : IDL.Func([], [SignupPolicyResponse], ['query']),
     'get_wallet' : IDL.Func([IDL.Text], [Result_18], ['query']),
+    'list_my_agent_invites' : IDL.Func(
+        [IDL.Opt(InviteStatus), IDL.Opt(PaginationInput)],
+        [Result_19],
+        ['query'],
+      ),
     'list_my_wallets' : IDL.Func(
         [IDL.Opt(PaginationInput)],
         [ListWalletsResponse],
@@ -686,18 +707,18 @@ export const idlFactory = ({ IDL }) => {
       ),
     'list_user_signup_invite_codes' : IDL.Func(
         [IDL.Opt(InviteStatus), IDL.Opt(PaginationInput)],
-        [Result_19],
+        [Result_20],
         ['query'],
       ),
     'list_wallet_requests' : IDL.Func(
         [IDL.Text, IDL.Opt(PaginationInput)],
-        [Result_20],
+        [Result_21],
         ['query'],
       ),
-    'register_user' : IDL.Func([RegisterUserInput], [Result_14], []),
+    'register_user' : IDL.Func([RegisterUserInput], [Result_22], []),
     'revoke_agent' : IDL.Func([IDL.Text], [Result], []),
-    'revoke_agent_invite' : IDL.Func([IDL.Text], [Result_21], []),
-    'revoke_user_signup_invite_code' : IDL.Func([IDL.Text], [Result_21], []),
+    'revoke_agent_invite' : IDL.Func([IDL.Text], [Result_23], []),
+    'revoke_user_signup_invite_code' : IDL.Func([IDL.Text], [Result_23], []),
     'set_agent_policy_binding' : IDL.Func(
         [SetAgentPolicyBindingInput],
         [Result_12],
@@ -705,17 +726,17 @@ export const idlFactory = ({ IDL }) => {
       ),
     'simulate_policy_decision' : IDL.Func(
         [SimulatePolicyDecisionInput],
-        [Result_22],
+        [Result_24],
         ['query'],
       ),
     'submit_agent_wallet_request' : IDL.Func(
         [SubmitAgentWalletRequestInput],
-        [Result_23],
+        [Result_25],
         [],
       ),
     'submit_policy_change' : IDL.Func(
         [SubmitPolicyChangeInput],
-        [Result_24],
+        [Result_26],
         [],
       ),
     'submit_request_approval' : IDL.Func(
@@ -735,7 +756,7 @@ export const idlFactory = ({ IDL }) => {
       ),
     'submit_x402_payment_request' : IDL.Func(
         [SubmitX402PaymentRequestInput],
-        [Result_23],
+        [Result_25],
         [],
       ),
     'submit_x402_payment_result' : IDL.Func(

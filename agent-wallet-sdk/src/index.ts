@@ -1,0 +1,194 @@
+import { AgentWalletCanisterClient } from "./canister-client.js";
+import { EvmActions } from "./evm-actions.js";
+import { AgentWalletError } from "./errors.js";
+import { loadOrCreateIdentity } from "./identity.js";
+import { X402PaymentEngine } from "./x402-engine.js";
+import type {
+  AgentWalletActor,
+  AgentWalletConfig,
+  BuildX402PaymentHeaderResult,
+  PaymentOptions,
+  RequestStatus,
+  SignedPayload,
+  SubmitRequestResult,
+  SubmitTxFinalityInput,
+  TransferInput,
+  ApproveInput,
+  ContractCallInput,
+  WalletInfo,
+} from "./types.js";
+
+async function defaultActorFactory(input: {
+  canisterId: string;
+  host: string;
+  identity: unknown;
+}): Promise<AgentWalletActor> {
+  // @ts-ignore - optional peer dependency resolved in consumer projects.
+  const { Actor, HttpAgent } = await import("@icp-sdk/core/agent");
+  // @ts-ignore - JS declaration file generated from canister did.
+  const { idlFactory } = await import("./generated/declarations/agent-wallet.did.js");
+
+  const agent = HttpAgent.createSync({
+    host: input.host,
+    identity: input.identity,
+  });
+
+  if (input.host.includes("localhost") || input.host.includes("127.0.0.1")) {
+    await agent.fetchRootKey();
+  }
+
+  return Actor.createActor(idlFactory, {
+    agent,
+    canisterId: input.canisterId,
+  }) as AgentWalletActor;
+}
+
+export class AgentWallet {
+  private readonly canisterClient: AgentWalletCanisterClient;
+  private readonly paymentEngine: X402PaymentEngine;
+  private readonly evmActions: EvmActions;
+  private walletInfo: WalletInfo;
+
+  private constructor(input: {
+    canisterClient: AgentWalletCanisterClient;
+    paymentEngine: X402PaymentEngine;
+    evmActions: EvmActions;
+    walletInfo: WalletInfo;
+  }) {
+    this.canisterClient = input.canisterClient;
+    this.paymentEngine = input.paymentEngine;
+    this.evmActions = input.evmActions;
+    this.walletInfo = input.walletInfo;
+  }
+
+  static async create(config: AgentWalletConfig): Promise<AgentWallet> {
+    const resolvedIdentityPath = config.identityPath ?? "./agent-identity.pem";
+
+    const { identity } = await loadOrCreateIdentity({
+      identityPath: resolvedIdentityPath,
+      identity: config.identity,
+    });
+
+    const actor = config.actor
+      ? config.actor
+      : await (config.createActor ?? defaultActorFactory)({
+          canisterId: config.canisterId,
+          host: config.host,
+          identity,
+        });
+
+    const canisterClient = new AgentWalletCanisterClient({ actor });
+
+    let walletInfo: WalletInfo;
+    try {
+      walletInfo = await canisterClient.getWalletInfo();
+    } catch (error) {
+      if (!config.inviteId || !config.inviteSecret) {
+        throw error;
+      }
+
+      await canisterClient.claimInvite({
+        inviteId: config.inviteId,
+        inviteSecret: config.inviteSecret,
+      });
+
+      walletInfo = await canisterClient.getWalletInfo();
+    }
+
+    if (!walletInfo.principal) {
+      walletInfo.principal =
+        typeof (identity.getPrincipal() as { toText?: () => string })?.toText === "function"
+          ? (identity.getPrincipal() as { toText: () => string }).toText()
+          : String(identity.getPrincipal());
+    }
+
+    const paymentEngine = new X402PaymentEngine({
+      canisterClient,
+      defaultFacilitatorUrl:
+        config.defaultFacilitatorUrl ?? "https://x402-facilitator.coinbase.com",
+      approvalPollIntervalMs: config.approvalPollIntervalMs,
+      defaultApprovalTimeoutMs: config.defaultApprovalTimeoutMs,
+      supportedCapabilities: config.facilitatorCapabilities,
+    });
+
+    const evmActions = new EvmActions({
+      canisterClient,
+      defaultWalletId: () => walletInfo.walletId,
+    });
+
+    return new AgentWallet({
+      canisterClient,
+      paymentEngine,
+      evmActions,
+      walletInfo,
+    });
+  }
+
+  async fetchWithPayment(
+    url: string | URL,
+    init?: RequestInit,
+    opts?: PaymentOptions,
+  ): Promise<Response> {
+    return this.paymentEngine.fetchWithPayment(this.walletInfo.walletId, url, init, opts);
+  }
+
+  async transfer(input: TransferInput): Promise<SubmitRequestResult> {
+    return this.evmActions.transfer(input);
+  }
+
+  async approve(input: ApproveInput): Promise<SubmitRequestResult> {
+    return this.evmActions.approve(input);
+  }
+
+  async contractCall(input: ContractCallInput): Promise<SubmitRequestResult> {
+    return this.evmActions.contractCall(input);
+  }
+
+  async waitForApproval(
+    requestId: string,
+    opts?: { timeoutMs?: number; intervalMs?: number },
+  ): Promise<RequestStatus> {
+    const status = await this.canisterClient.pollForApproval(requestId, opts);
+    if (status === "PendingApproval") {
+      throw new AgentWalletError(`Request is still pending approval: ${requestId}`);
+    }
+
+    return status;
+  }
+
+  async getSignedPayload(requestId: string): Promise<SignedPayload> {
+    return this.canisterClient.getSignedPayload(requestId);
+  }
+
+  async submitTxHash(requestId: string, txHash: string): Promise<RequestStatus> {
+    return this.canisterClient.submitTxHashCallback(requestId, txHash);
+  }
+
+  async submitTxFinality(
+    requestId: string,
+    finality: Omit<SubmitTxFinalityInput, "requestId">,
+  ): Promise<RequestStatus> {
+    return this.canisterClient.submitTxFinalityCallback({
+      requestId,
+      ...finality,
+    });
+  }
+
+  async getWalletInfo(): Promise<WalletInfo> {
+    return this.walletInfo;
+  }
+
+  async refreshWalletInfo(): Promise<WalletInfo> {
+    this.walletInfo = await this.canisterClient.getWalletInfo();
+    return this.walletInfo;
+  }
+
+  _debugCanisterClient(): AgentWalletCanisterClient {
+    return this.canisterClient;
+  }
+}
+
+export * from "./errors.js";
+export * from "./types.js";
+export { AgentWalletCanisterClient } from "./canister-client.js";
+export { createMcpToolServer } from "./adapters/mcp.js";

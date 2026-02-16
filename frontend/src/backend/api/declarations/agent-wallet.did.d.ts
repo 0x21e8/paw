@@ -24,6 +24,7 @@ export interface AgentInviteView {
   'policy_binding' : [] | [string],
   'revoked_at_ns' : [] | [bigint],
   'expires_at_ns' : bigint,
+  'wallet_id' : [] | [string],
 }
 export interface AgentPolicyBinding {
   'policy_ids' : Array<string>,
@@ -49,7 +50,7 @@ export interface AgentWallet {
   'status' : AgentStatus,
   'evm_address' : string,
   'metadata' : [] | [string],
-  'agent_principal' : Principal,
+  'agent_principal' : [] | [Principal],
   'updated_at_ns' : bigint,
   'label' : string,
   'created_at_ns' : bigint,
@@ -156,6 +157,7 @@ export interface CreateAgentInviteInput {
   'label' : [] | [string],
   'policy_binding' : [] | [string],
   'expires_at_ns' : bigint,
+  'wallet_id' : [] | [string],
 }
 export interface CreateAgentInviteResponse {
   'status' : InviteStatus,
@@ -184,7 +186,6 @@ export interface CreateUserSignupInviteCodeResponse {
 }
 export interface CreateWalletInput {
   'metadata' : [] | [string],
-  'agent_principal' : Principal,
   'label' : string,
 }
 export interface CreateWalletResponse { 'wallet' : AgentWallet }
@@ -314,11 +315,13 @@ export interface PolicyExplain {
 export interface PolicyHead {
   'status' : PolicyLifecycleStatus,
   'updated_at_ns' : bigint,
+  'created_by' : Principal,
   'created_at_ns' : bigint,
   'owner_id' : Principal,
   'chain_type' : ChainType,
   'policy_id' : string,
   'active_version' : bigint,
+  'created_by_delegated_agent' : boolean,
 }
 export type PolicyLifecycleStatus = { 'Inactive' : null } |
   { 'Active' : null };
@@ -340,10 +343,15 @@ export interface PolicyVersionRecord {
   'created_at_ns' : bigint,
   'version' : bigint,
   'policy_id' : string,
+  'created_by_delegated_agent' : boolean,
 }
 export interface RegisterUserInput {
   'invite_code' : [] | [string],
   'display_name' : [] | [string],
+}
+export interface RegisterUserResponse {
+  'user' : HumanUser,
+  'default_wallet' : AgentWallet,
 }
 export interface RequestIntent {
   'evm' : EvmIntent,
@@ -384,19 +392,23 @@ export type Result_17 = { 'Ok' : GetSignedPayloadResponse } |
   { 'Err' : ApiError };
 export type Result_18 = { 'Ok' : GetWalletResponse } |
   { 'Err' : ApiError };
-export type Result_19 = { 'Ok' : ListUserSignupInviteCodesResponse } |
+export type Result_19 = { 'Ok' : ListInvitesResponse } |
   { 'Err' : ApiError };
 export type Result_2 = { 'Ok' : PolicyChangeRequestRecord } |
   { 'Err' : ApiError };
-export type Result_20 = { 'Ok' : ListWalletRequestsResponse } |
+export type Result_20 = { 'Ok' : ListUserSignupInviteCodesResponse } |
   { 'Err' : ApiError };
-export type Result_21 = { 'Ok' : InviteStatus } |
+export type Result_21 = { 'Ok' : ListWalletRequestsResponse } |
   { 'Err' : ApiError };
-export type Result_22 = { 'Ok' : PolicyExplain } |
+export type Result_22 = { 'Ok' : RegisterUserResponse } |
   { 'Err' : ApiError };
-export type Result_23 = { 'Ok' : SubmitAgentWalletRequestResponse } |
+export type Result_23 = { 'Ok' : InviteStatus } |
   { 'Err' : ApiError };
-export type Result_24 = { 'Ok' : SubmitPolicyChangeResponse } |
+export type Result_24 = { 'Ok' : PolicyExplain } |
+  { 'Err' : ApiError };
+export type Result_25 = { 'Ok' : SubmitAgentWalletRequestResponse } |
+  { 'Err' : ApiError };
+export type Result_26 = { 'Ok' : SubmitPolicyChangeResponse } |
   { 'Err' : ApiError };
 export type Result_3 = { 'Ok' : BuildX402PaymentHeaderResponse } |
   { 'Err' : ApiError };
@@ -563,6 +575,10 @@ export interface _SERVICE {
   'get_signed_payload' : ActorMethod<[string], Result_17>,
   'get_signup_policy' : ActorMethod<[], SignupPolicyResponse>,
   'get_wallet' : ActorMethod<[string], Result_18>,
+  'list_my_agent_invites' : ActorMethod<
+    [[] | [InviteStatus], [] | [PaginationInput]],
+    Result_19
+  >,
   'list_my_wallets' : ActorMethod<
     [[] | [PaginationInput]],
     ListWalletsResponse
@@ -589,29 +605,29 @@ export interface _SERVICE {
   >,
   'list_user_signup_invite_codes' : ActorMethod<
     [[] | [InviteStatus], [] | [PaginationInput]],
-    Result_19
+    Result_20
   >,
   'list_wallet_requests' : ActorMethod<
     [string, [] | [PaginationInput]],
-    Result_20
+    Result_21
   >,
-  'register_user' : ActorMethod<[RegisterUserInput], Result_14>,
+  'register_user' : ActorMethod<[RegisterUserInput], Result_22>,
   'revoke_agent' : ActorMethod<[string], Result>,
-  'revoke_agent_invite' : ActorMethod<[string], Result_21>,
-  'revoke_user_signup_invite_code' : ActorMethod<[string], Result_21>,
+  'revoke_agent_invite' : ActorMethod<[string], Result_23>,
+  'revoke_user_signup_invite_code' : ActorMethod<[string], Result_23>,
   'set_agent_policy_binding' : ActorMethod<
     [SetAgentPolicyBindingInput],
     Result_12
   >,
   'simulate_policy_decision' : ActorMethod<
     [SimulatePolicyDecisionInput],
-    Result_22
+    Result_24
   >,
   'submit_agent_wallet_request' : ActorMethod<
     [SubmitAgentWalletRequestInput],
-    Result_23
+    Result_25
   >,
-  'submit_policy_change' : ActorMethod<[SubmitPolicyChangeInput], Result_24>,
+  'submit_policy_change' : ActorMethod<[SubmitPolicyChangeInput], Result_26>,
   'submit_request_approval' : ActorMethod<[string, ApprovalDecision], Result_5>,
   'submit_tx_finality_callback' : ActorMethod<
     [SubmitTxFinalityCallbackInput],
@@ -623,7 +639,7 @@ export interface _SERVICE {
   >,
   'submit_x402_payment_request' : ActorMethod<
     [SubmitX402PaymentRequestInput],
-    Result_23
+    Result_25
   >,
   'submit_x402_payment_result' : ActorMethod<
     [SubmitX402PaymentResultInput],

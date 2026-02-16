@@ -8,8 +8,8 @@ use backend::config::RuntimeConfigInput;
 use backend::domain::request::RequestStatus;
 use candid::{encode_args, encode_one};
 use support::{
-    allow_transfer_spec, bind_agent_policy, create_policy, principal, query_call, register_agent,
-    setup_canister_with_config, transfer_intent, update_call,
+    allow_transfer_spec, bind_agent_policy, create_policy, link_wallet_agent_via_invite, principal,
+    query_call, setup_canister_with_config, transfer_intent, update_call,
 };
 
 #[test]
@@ -49,30 +49,12 @@ fn same_user_can_submit_requests_from_two_wallets_distinctly() {
         allow_transfer_spec(1_000, false),
     );
 
-    let created_a = register_agent(&pic, canister_id, controller, agent_a);
-    let created_b = register_agent(&pic, canister_id, controller, agent_b);
-    let _binding_a = bind_agent_policy(
-        &pic,
-        canister_id,
-        controller,
-        &created_a.agent_id,
-        vec![policy_id.clone()],
-    );
-    let _binding_b = bind_agent_policy(
-        &pic,
-        canister_id,
-        controller,
-        &created_b.agent_id,
-        vec![policy_id],
-    );
-
     let wallet_a: ApiResult<CreateWalletResponse> = update_call(
         &pic,
         canister_id,
         owner,
         "create_wallet",
         encode_one(CreateWalletInput {
-            agent_principal: agent_a,
             label: "wallet-a".to_string(),
             metadata: None,
         })
@@ -86,13 +68,42 @@ fn same_user_can_submit_requests_from_two_wallets_distinctly() {
         owner,
         "create_wallet",
         encode_one(CreateWalletInput {
-            agent_principal: agent_b,
             label: "wallet-b".to_string(),
             metadata: None,
         })
         .expect("create wallet input should encode"),
     );
     let wallet_b = wallet_b.expect("wallet-b creation should succeed").wallet;
+    let claimed_a = link_wallet_agent_via_invite(
+        &pic,
+        canister_id,
+        owner,
+        agent_a,
+        &wallet_a.wallet_id,
+        1_000_000,
+    );
+    let claimed_b = link_wallet_agent_via_invite(
+        &pic,
+        canister_id,
+        owner,
+        agent_b,
+        &wallet_b.wallet_id,
+        1_000_000,
+    );
+    let _binding_a = bind_agent_policy(
+        &pic,
+        canister_id,
+        controller,
+        &claimed_a.agent.agent_id,
+        vec![policy_id.clone()],
+    );
+    let _binding_b = bind_agent_policy(
+        &pic,
+        canister_id,
+        controller,
+        &claimed_b.agent.agent_id,
+        vec![policy_id],
+    );
 
     let submitted_a: ApiResult<backend::api::dto::SubmitAgentWalletRequestResponse> = update_call(
         &pic,

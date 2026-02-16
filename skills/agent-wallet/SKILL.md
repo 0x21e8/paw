@@ -9,13 +9,14 @@ Use `agent-wallet-cli.mjs` for wallet actions.
 
 ## Required Environment
 
-- `AGENT_WALLET_CANISTER_ID`: canister ID
 - `AGENT_WALLET_IDENTITY_PATH`: path to agent Ed25519 PEM file
 
 ## Optional Environment
 
+- `AGENT_WALLET_CANISTER_ID`: canister ID (optional when invite URL includes `canister_id` or local bootstrap config exists)
 - `ICP_HOST`: defaults to `https://icp-api.io`
 - `X402_FACILITATOR_URL`: default x402 facilitator URL override
+- `AGENT_WALLET_INVITE_URL`: full invitation URL (`agentwallet://invite?...`) for first-run onboarding
 - `AGENT_WALLET_INVITE_ID`: invite ID for first-run claim
 - `AGENT_WALLET_INVITE_SECRET`: invite secret for first-run claim
 

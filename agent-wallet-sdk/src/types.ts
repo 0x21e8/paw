@@ -136,12 +136,14 @@ export interface X402Capability {
 }
 
 export interface AgentWalletConfig {
-  canisterId: string;
-  host: string;
+  canisterId?: string;
+  host?: string;
   identityPath?: string;
   identity?: IdentityLike;
+  inviteUrl?: string;
   inviteId?: string;
   inviteSecret?: string;
+  configPath?: string;
   defaultFacilitatorUrl?: string;
   facilitatorCapabilities?: X402Capability[];
   approvalPollIntervalMs?: number;

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { Principal } from "@icp-sdk/core/principal";
 import { IconCheck, IconCopy, IconPlus, IconWallet } from "../components/Icons";
 import { useWallet } from "../lib/AuthContext";
+import { BACKEND_CANISTER_ID } from "../lib/config";
 import { formatNs, truncate } from "../lib/format";
 
 function principalText(value: any): string {
@@ -361,7 +362,7 @@ function CreateAgentInviteDialog({
   const [error, setError] = useState<string | null>(null);
   const invitation = useMemo(() => {
     if (!created) return "";
-    return `agentwallet://invite?invite_id=${encodeURIComponent(created.invite_id)}&invite_secret=${encodeURIComponent(created.invite_secret)}`;
+    return `agentwallet://invite?canister_id=${encodeURIComponent(BACKEND_CANISTER_ID)}&invite_id=${encodeURIComponent(created.invite_id)}&invite_secret=${encodeURIComponent(created.invite_secret)}`;
   }, [created]);
 
   const handleSubmit = async (event: React.FormEvent) => {

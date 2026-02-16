@@ -1,4 +1,10 @@
 import { AgentWalletCanisterClient } from "./canister-client.js";
+import {
+  defaultBootstrapConfigPath,
+  readBootstrapConfig,
+  resolveBootstrapConfig,
+  writeBootstrapConfig,
+} from "./bootstrap-config.js";
 import { EvmActions } from "./evm-actions.js";
 import { AgentWalletError } from "./errors.js";
 import { loadOrCreateIdentity } from "./identity.js";
@@ -63,6 +69,21 @@ export class AgentWallet {
 
   static async create(config: AgentWalletConfig): Promise<AgentWallet> {
     const resolvedIdentityPath = config.identityPath ?? "./agent-identity.pem";
+    const persistedBootstrapConfig = await readBootstrapConfig(
+      config.configPath ?? defaultBootstrapConfigPath(resolvedIdentityPath),
+    );
+    const resolvedBootstrap = resolveBootstrapConfig(
+      {
+        canisterId: config.canisterId,
+        host: config.host,
+        inviteUrl: config.inviteUrl,
+        inviteId: config.inviteId,
+        inviteSecret: config.inviteSecret,
+        identityPath: resolvedIdentityPath,
+        configPath: config.configPath,
+      },
+      persistedBootstrapConfig,
+    );
 
     const { identity } = await loadOrCreateIdentity({
       identityPath: resolvedIdentityPath,
@@ -72,8 +93,8 @@ export class AgentWallet {
     const actor = config.actor
       ? config.actor
       : await (config.createActor ?? defaultActorFactory)({
-          canisterId: config.canisterId,
-          host: config.host,
+          canisterId: resolvedBootstrap.canisterId,
+          host: resolvedBootstrap.host,
           identity,
         });
 
@@ -83,13 +104,13 @@ export class AgentWallet {
     try {
       walletInfo = await canisterClient.getWalletInfo();
     } catch (error) {
-      if (!config.inviteId || !config.inviteSecret) {
+      if (!resolvedBootstrap.inviteId || !resolvedBootstrap.inviteSecret) {
         throw error;
       }
 
       await canisterClient.claimInvite({
-        inviteId: config.inviteId,
-        inviteSecret: config.inviteSecret,
+        inviteId: resolvedBootstrap.inviteId,
+        inviteSecret: resolvedBootstrap.inviteSecret,
       });
 
       walletInfo = await canisterClient.getWalletInfo();
@@ -101,6 +122,13 @@ export class AgentWallet {
           ? (identity.getPrincipal() as { toText: () => string }).toText()
           : String(identity.getPrincipal());
     }
+
+    await writeBootstrapConfig(resolvedBootstrap.bootstrapConfigPath, {
+      version: 1,
+      canisterId: resolvedBootstrap.canisterId,
+      host: resolvedBootstrap.host,
+      updatedAtNs: BigInt(Date.now()) * 1_000_000n,
+    });
 
     const paymentEngine = new X402PaymentEngine({
       canisterClient,
@@ -191,5 +219,6 @@ export class AgentWallet {
 export * from "./errors.js";
 export * from "./types.js";
 export * from "./policy-authoring.js";
+export { parseInviteUrl } from "./invite-url.js";
 export { AgentWalletCanisterClient } from "./canister-client.js";
 export { createMcpToolServer } from "./adapters/mcp.js";

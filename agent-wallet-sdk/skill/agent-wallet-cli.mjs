@@ -29,21 +29,14 @@ async function loadSdk() {
 
 function buildWalletConfig() {
   return {
-    canisterId: requiredEnv("AGENT_WALLET_CANISTER_ID"),
+    canisterId: process.env.AGENT_WALLET_CANISTER_ID,
     host: process.env.ICP_HOST ?? "https://icp-api.io",
     identityPath: process.env.AGENT_WALLET_IDENTITY_PATH ?? "./agent-identity.pem",
+    inviteUrl: process.env.AGENT_WALLET_INVITE_URL,
     inviteId: process.env.AGENT_WALLET_INVITE_ID,
     inviteSecret: process.env.AGENT_WALLET_INVITE_SECRET,
     defaultFacilitatorUrl: process.env.X402_FACILITATOR_URL,
   };
-}
-
-function requiredEnv(name) {
-  const value = process.env[name];
-  if (!value) {
-    throw new Error(`Missing required environment variable: ${name}`);
-  }
-  return value;
 }
 
 function parseHeaders(input) {

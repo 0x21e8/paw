@@ -9,9 +9,13 @@
 
 # environment variables
 .env
+agent-identity.json
+agent-identity.json.agent-wallet.json
 
 # rust
 target/
+node_modules
+node_modules/
 
 # ingore the icp-cli cache
 .icp/cache/

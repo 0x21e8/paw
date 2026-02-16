@@ -7,6 +7,8 @@
 
 interface IcEnv {
   backendCanisterId?: string;
+  backend?: string;
+  canisterIdBackend?: string;
   rootKey?: string;
 }
 
@@ -25,12 +27,17 @@ function readIcEnv(): IcEnv {
 }
 
 const env = readIcEnv();
-const backendCanisterId = env.backendCanisterId?.trim();
+const backendCanisterId =
+  env.backendCanisterId?.trim() ||
+  env.backend?.trim() ||
+  env.canisterIdBackend?.trim() ||
+  (import.meta.env.VITE_BACKEND_CANISTER_ID as string | undefined)?.trim();
 
 if (!backendCanisterId) {
   throw new Error(
-    "Missing backend canister ID in ic_env cookie. " +
-      "For local dev, set CANISTER_ID_BACKEND before starting Vite.",
+    "Missing backend canister ID. " +
+      "Set VITE_BACKEND_CANISTER_ID (or CANISTER_ID_BACKEND for local Vite) " +
+      "or provide ic_env with backendCanisterId/backend/canisterIdBackend.",
   );
 }
 

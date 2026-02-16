@@ -26,3 +26,16 @@ networks:
   - name: local
     mode: managed
     ii: true
+
+environments:
+  - name: local
+    network: local
+    canisters: [backend, frontend]
+
+  - name: playground
+    network: ic
+    canisters: [backend, frontend]
+
+  - name: ic
+    network: ic
+    canisters: [backend, frontend]

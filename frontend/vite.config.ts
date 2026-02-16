@@ -6,7 +6,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 function resolveBackendCanisterId(): string {
-  const explicit = process.env.CANISTER_ID_BACKEND?.trim();
+  const explicit =
+    process.env.CANISTER_ID_BACKEND?.trim() ??
+    process.env.VITE_BACKEND_CANISTER_ID?.trim();
   if (explicit) {
     return explicit;
   }

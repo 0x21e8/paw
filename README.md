@@ -99,6 +99,11 @@ Deploy directly to public playground-like environments with:
 ./scripts/deploy.sh --environment playground
 ```
 
+Note: `--environment playground` uses `dfx --playground` under the hood for borrowed canisters
+(no pre-minted cycles required for create). Non-playground environments continue to use `icp-cli`.
+The script writes a temporary `dfx.json` in the project root during this path and restores/removes it on exit.
+For playground frontend builds, it injects `VITE_BACKEND_CANISTER_ID` from the reserved backend canister.
+
 Deploy with explicit production profile:
 
 ```bash

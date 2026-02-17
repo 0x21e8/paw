@@ -140,7 +140,17 @@ Current real-http e2e still includes a local signing shortcut:
   - Validation:
     - `cd agent-wallet-sdk && npm test`
 
-- [ ] `TM-X402-07` Full Validation and Hardening Gate
+- [x] `TM-X402-07` Full Validation and Hardening Gate
+  - Status:
+    - Started: `2026-02-17T10:10:27Z`
+    - Completed: `2026-02-17T10:12:18Z`
+  - Note:
+    - Full validation gate passed on this branch:
+      - `cargo fmt --all -- --check` ✅
+      - `cargo clippy --all-targets --all-features -- -D warnings` ✅
+      - `cargo test --all-targets --all-features` ✅
+      - `cargo test --test e2e_x402_real_http -- --ignored --nocapture --test-threads 1` ✅
+    - No additional hardening changes were required beyond TM-X402-04..06 behavior/test updates.
   - Context:
     - Need confidence no regressions in policy, x402 parsing, or signing boundaries.
   - Deliverables:

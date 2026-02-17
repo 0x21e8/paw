@@ -1,5 +1,5 @@
 import React from "react";
-import { BrowserRouter, Route, Routes } from "react-router-dom";
+import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { WalletProvider, useWallet } from "./lib/AuthContext";
 import { LoginPage } from "./pages/LoginPage";
 import { AppShell } from "./components/AppShell";
@@ -59,6 +59,7 @@ export function AuthGate() {
       <Route element={<AppShell />}>
         <Route index element={<DashboardPage />} />
         <Route path="wallets" element={<WalletsPage />} />
+        <Route path="requests" element={<Navigate to="/approvals" replace />} />
         <Route path="policies" element={<PoliciesPage />} />
         <Route path="approvals" element={<ApprovalsPage />} />
         <Route path="audit" element={<AuditPage />} />

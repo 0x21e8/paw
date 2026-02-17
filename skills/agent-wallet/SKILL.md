@@ -62,6 +62,38 @@ node {baseDir}/agent-wallet-cli.mjs call \
   --explanation "Execute contract call"
 ```
 
+`sign-tx`:
+
+```bash
+node {baseDir}/agent-wallet-cli.mjs sign-tx \
+  --request-id "req-123" \
+  --nonce "7" \
+  --gas-limit "21000" \
+  --max-fee-per-gas "1000000000" \
+  --max-priority-fee-per-gas "100000000"
+```
+
+`send-raw`:
+
+```bash
+node {baseDir}/agent-wallet-cli.mjs send-raw \
+  --rpc-url "https://mainnet.base.org" \
+  --raw-tx-hex "0x02..."
+```
+
+`execute`:
+
+```bash
+node {baseDir}/agent-wallet-cli.mjs execute \
+  --request-id "req-123" \
+  --rpc-url "https://mainnet.base.org" \
+  --nonce "7" \
+  --gas-limit "21000" \
+  --max-fee-per-gas "1000000000" \
+  --max-priority-fee-per-gas "100000000" \
+  --wait-for-approval
+```
+
 `draft`:
 
 ```bash

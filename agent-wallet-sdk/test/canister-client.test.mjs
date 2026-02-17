@@ -99,7 +99,7 @@ test("getRequest unwraps option fields", async () => {
               created_at_ns: 1n,
               intent: {
                 evm: { Transfer: { to: "0x1", token: [], amount: "1" } },
-                method: "evm_transfer",
+                method: "eth_sendTransaction",
                 chain_id: 8453n
               },
               dedup_key: [],
@@ -234,4 +234,53 @@ test("simulatePolicyDecision normalizes explain payload", async () => {
 
   assert.equal(explain.decision, "Escalate");
   assert.deepEqual(explain.evaluatedPolicies, ["pol-1"]);
+});
+
+test("buildSignedEvmTransaction normalizes signed tx response", async () => {
+  const client = new AgentWalletCanisterClient({
+    actor: {
+      async build_signed_evm_transaction(input) {
+        assert.deepEqual(input, {
+          request_id: "req-42",
+          nonce: "7",
+          gas_limit: "21000",
+          max_fee_per_gas: "1000000000",
+          max_priority_fee_per_gas: "100000000"
+        });
+        return {
+          Ok: {
+            request_id: "req-42",
+            status: { Processing: null },
+            signed_tx: {
+              raw_tx_hex: "0x02abcd",
+              tx_hash: "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              from: "0x1111111111111111111111111111111111111111",
+              chain_id: 8453n,
+              nonce: "7",
+              gas_limit: "21000",
+              max_fee_per_gas: "1000000000",
+              max_priority_fee_per_gas: "100000000"
+            }
+          }
+        };
+      }
+    }
+  });
+
+  const signed = await client.buildSignedEvmTransaction({
+    requestId: "req-42",
+    nonce: "7",
+    gasLimit: "21000",
+    maxFeePerGas: "1000000000",
+    maxPriorityFeePerGas: "100000000"
+  });
+
+  assert.equal(signed.requestId, "req-42");
+  assert.equal(signed.status, "Processing");
+  assert.equal(signed.signedTx.rawTxHex, "0x02abcd");
+  assert.equal(
+    signed.signedTx.txHash,
+    "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  );
+  assert.equal(signed.signedTx.chainId, 8453);
 });

@@ -391,6 +391,10 @@ fn read_tx_field(field: &str, tx: &TxContext) -> Option<FieldValue> {
         "token" => tx.token.clone().map(FieldValue::Text),
         "amount" => tx.amount.map(FieldValue::Nat),
         "selector" => tx.selector.clone().map(FieldValue::Text),
+        "gas_limit" => tx.gas_limit.map(|value| FieldValue::Nat(value as u128)),
+        "max_fee_per_gas" => tx.max_fee_per_gas.map(FieldValue::Nat),
+        "max_priority_fee_per_gas" => tx.max_priority_fee_per_gas.map(FieldValue::Nat),
+        "estimated_max_cost" => tx.estimated_max_cost.map(FieldValue::Nat),
         _ => None,
     }
 }
@@ -425,6 +429,10 @@ mod tests {
             token: None,
             amount: Some(amount),
             selector: None,
+            gas_limit: None,
+            max_fee_per_gas: None,
+            max_priority_fee_per_gas: None,
+            estimated_max_cost: None,
         }
     }
 

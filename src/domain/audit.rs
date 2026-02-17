@@ -45,8 +45,14 @@ impl ReasonCode {
     pub const PREFLIGHT_INVALID_TO: &'static str = "preflight_invalid_to";
     pub const PREFLIGHT_INVALID_AMOUNT: &'static str = "preflight_invalid_amount";
     pub const PREFLIGHT_INVALID_CALLDATA: &'static str = "preflight_invalid_calldata";
+    pub const EXECUTION_INVALID_NONCE: &'static str = "execution_invalid_nonce";
+    pub const EXECUTION_INVALID_GAS_LIMIT: &'static str = "execution_invalid_gas_limit";
+    pub const EXECUTION_INVALID_FEE: &'static str = "execution_invalid_fee";
+    pub const EXECUTION_FEE_CAP_EXCEEDED: &'static str = "execution_fee_cap_exceeded";
+    pub const EXECUTION_SIGNING_FAILED: &'static str = "execution_signing_failed";
     pub const SIGNING_FAILED: &'static str = "signing_failed";
     pub const SIGNED_PAYLOAD_ISSUED: &'static str = "signed_payload_issued";
+    pub const SIGNED_EVM_TRANSACTION_BUILT: &'static str = "signed_evm_transaction_built";
     pub const TX_HASH_RECORDED: &'static str = "tx_hash_recorded";
     pub const TX_HASH_ALREADY_RECORDED: &'static str = "tx_hash_already_recorded";
     pub const TX_HASH_REQUIRED_FOR_FINALITY: &'static str = "tx_hash_required_for_finality";

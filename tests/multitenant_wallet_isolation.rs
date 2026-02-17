@@ -1,12 +1,12 @@
 mod support;
 
 use backend::api::dto::{
-    ApiResult, CreateWalletInput, CreateWalletResponse, GetRequestResponse,
-    ListWalletRequestsResponse, PaginationInput, RegisterUserInput, RegisterUserResponse,
-    SubmitAgentWalletRequestInput, SubmitTxHashCallbackInput,
+    ApiResult, BuildSignedEvmTransactionInput, CreateWalletInput, CreateWalletResponse,
+    GetRequestResponse, ListWalletRequestsResponse, PaginationInput, RegisterUserInput,
+    RegisterUserResponse, SubmitAgentWalletRequestInput, SubmitTxHashCallbackInput,
 };
 use backend::config::RuntimeConfigInput;
-use backend::domain::execution::GetSignedPayloadResponse;
+use backend::domain::execution::BuildSignedEvmTransactionResponse;
 use backend::domain::request::RequestStatus;
 use candid::{encode_args, encode_one};
 use support::{
@@ -295,12 +295,19 @@ fn cross_tenant_request_actions_are_rejected_for_non_owner_even_if_they_own_anot
     let submitted = submitted.expect("owner request submission should succeed");
     assert_eq!(submitted.status, RequestStatus::Approved);
 
-    let owner_signed: ApiResult<GetSignedPayloadResponse> = update_call(
+    let owner_signed: ApiResult<BuildSignedEvmTransactionResponse> = update_call(
         &pic,
         canister_id,
         owner,
-        "get_signed_payload",
-        encode_one(submitted.request_id.clone()).expect("request id should encode"),
+        "build_signed_evm_transaction",
+        encode_one(BuildSignedEvmTransactionInput {
+            request_id: submitted.request_id.clone(),
+            nonce: "1".to_string(),
+            gas_limit: "21000".to_string(),
+            max_fee_per_gas: "1000000000".to_string(),
+            max_priority_fee_per_gas: "100000000".to_string(),
+        })
+        .expect("request id should encode"),
     );
     assert_eq!(
         owner_signed
@@ -309,12 +316,19 @@ fn cross_tenant_request_actions_are_rejected_for_non_owner_even_if_they_own_anot
         RequestStatus::Processing
     );
 
-    let attacker_signed: ApiResult<GetSignedPayloadResponse> = update_call(
+    let attacker_signed: ApiResult<BuildSignedEvmTransactionResponse> = update_call(
         &pic,
         canister_id,
         attacker,
-        "get_signed_payload",
-        encode_one(submitted.request_id.clone()).expect("request id should encode"),
+        "build_signed_evm_transaction",
+        encode_one(BuildSignedEvmTransactionInput {
+            request_id: submitted.request_id.clone(),
+            nonce: "1".to_string(),
+            gas_limit: "21000".to_string(),
+            max_fee_per_gas: "1000000000".to_string(),
+            max_priority_fee_per_gas: "100000000".to_string(),
+        })
+        .expect("request id should encode"),
     );
     let sign_err = attacker_signed.expect_err("non-owner signer should be rejected");
     assert_eq!(sign_err.reason_code, "unauthorized_signer");

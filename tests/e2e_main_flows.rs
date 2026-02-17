@@ -3,16 +3,16 @@ use std::time::Duration;
 mod support;
 
 use backend::api::dto::{
-    ApiResult, BuildX402PaymentHeaderInput, BuildX402PaymentHeaderResponse, GetRequestResponse,
-    ListPendingApprovalsResponse, ListWalletsResponse, PaginationInput,
-    SubmitAgentWalletRequestInput, SubmitTxFinalityCallbackInput, SubmitTxHashCallbackInput,
-    SubmitX402PaymentRequestInput, SubmitX402PaymentResultInput, X402CapabilityInput,
-    X402PaymentFailureSource, X402PaymentResult,
+    ApiResult, BuildSignedEvmTransactionInput, BuildX402PaymentHeaderInput,
+    BuildX402PaymentHeaderResponse, GetRequestResponse, ListPendingApprovalsResponse,
+    ListWalletsResponse, PaginationInput, SubmitAgentWalletRequestInput,
+    SubmitTxFinalityCallbackInput, SubmitTxHashCallbackInput, SubmitX402PaymentRequestInput,
+    SubmitX402PaymentResultInput, X402CapabilityInput, X402PaymentFailureSource, X402PaymentResult,
 };
 use backend::config::{FacilitatorCapabilityEntryInput, RuntimeConfigInput};
 use backend::domain::approval::ApprovalDecision;
 use backend::domain::audit::AuditEventType;
-use backend::domain::execution::{GetSignedPayloadResponse, TxFinalityStatus};
+use backend::domain::execution::{BuildSignedEvmTransactionResponse, TxFinalityStatus};
 use backend::domain::policy::{
     ConditionOperator, ConditionValue, FieldSource, PolicyAction, PolicyCondition, PolicyDecision,
     PolicyRule, PolicySpec,
@@ -259,13 +259,23 @@ impl AgentDriver<'_> {
         )
     }
 
-    fn get_signed_payload(&self, request_id: &str) -> ApiResult<GetSignedPayloadResponse> {
+    fn build_signed_evm_transaction(
+        &self,
+        request_id: &str,
+    ) -> ApiResult<BuildSignedEvmTransactionResponse> {
         update_call(
             &self.env.pic,
             self.env.canister_id,
             self.env.agent,
-            "get_signed_payload",
-            encode_one(request_id.to_string()).expect("request id should encode"),
+            "build_signed_evm_transaction",
+            encode_one(BuildSignedEvmTransactionInput {
+                request_id: request_id.to_string(),
+                nonce: "1".to_string(),
+                gas_limit: "21000".to_string(),
+                max_fee_per_gas: "1000000000".to_string(),
+                max_priority_fee_per_gas: "100000000".to_string(),
+            })
+            .expect("sign tx input should encode"),
         )
     }
 
@@ -386,12 +396,12 @@ fn e2e_v1_v2_escalate_approve_spoof_rejected_then_confirmed() {
     assert!(pending_after_approval.items.is_empty());
 
     let signed = agent
-        .get_signed_payload(&submitted.request_id)
-        .expect("approved request should produce signed payload");
+        .build_signed_evm_transaction(&submitted.request_id)
+        .expect("approved request should produce signed transaction");
     assert_eq!(signed.status, RequestStatus::Processing);
     assert!(
-        signed.signed_payload.signature_hex.starts_with("0x"),
-        "signature should be hex-encoded"
+        signed.signed_tx.raw_tx_hex.starts_with("0x02"),
+        "raw tx should be EIP-1559 typed tx bytes"
     );
 
     let tx_hash = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -426,7 +436,7 @@ fn e2e_v1_v2_escalate_approve_spoof_rejected_then_confirmed() {
         "request_created",
         "policy_escalate::allow_requires_approval",
         "approval_approved",
-        "signed_payload_issued",
+        "signed_evm_transaction_built",
         "tx_hash_recorded",
         "tx_finality_confirmed",
         "spend_hold_reserved",
@@ -488,7 +498,7 @@ fn e2e_v1_auto_approve_then_confirmed() {
     assert_eq!(env.list_pending_approvals().total, 0);
 
     let signed = agent
-        .get_signed_payload(&submitted.request_id)
+        .build_signed_evm_transaction(&submitted.request_id)
         .expect("approved request should be signable");
     assert_eq!(signed.status, RequestStatus::Processing);
 
@@ -573,8 +583,10 @@ fn e2e_v2_dedup_and_tx_hash_replay_rejected() {
         )
         .expect("second unique request should pass");
 
-    let _: ApiResult<GetSignedPayloadResponse> = agent.get_signed_payload(&first.request_id);
-    let _: ApiResult<GetSignedPayloadResponse> = agent.get_signed_payload(&second.request_id);
+    let _: ApiResult<BuildSignedEvmTransactionResponse> =
+        agent.build_signed_evm_transaction(&first.request_id);
+    let _: ApiResult<BuildSignedEvmTransactionResponse> =
+        agent.build_signed_evm_transaction(&second.request_id);
 
     let shared_hash = "0xcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
     let first_hash = env
@@ -657,6 +669,49 @@ fn e2e_v3_x402_http_402_retry_paid_and_delivered() {
             .iter()
             .any(|event| event.reason_code == expected_reason));
     }
+}
+
+#[test]
+fn e2e_v3_x402_signing_endpoint_rejects_and_header_flow_still_works() {
+    let env = E2eEnv::new();
+    env.seed_auto_approve_policy_binding();
+    let agent = env.agent_driver();
+
+    let submitted = agent
+        .submit_x402_request(
+            "https://api.example.com",
+            valid_payment_required(
+                "eip155:8453",
+                "0x1111111111111111111111111111111111111111",
+                "100",
+                "exact",
+            ),
+            "https://facilitator.example",
+            "e2e-x402-signing-isolation",
+        )
+        .expect("x402 request should succeed");
+    assert_eq!(submitted.status, RequestStatus::Approved);
+
+    let sign_err = agent
+        .build_signed_evm_transaction(&submitted.request_id)
+        .expect_err("x402 request must be rejected by tx signing endpoint");
+    assert_eq!(
+        sign_err.reason_code,
+        "invalid_transition::approved_processing"
+    );
+
+    let header = agent
+        .build_x402_payment_header(
+            &submitted.request_id,
+            "https://facilitator.example",
+            vec![X402CapabilityInput {
+                scheme: "exact".to_string(),
+                network: "eip155:8453".to_string(),
+            }],
+            "x402-isolation-nonce",
+        )
+        .expect("x402 payment header should still build");
+    assert_eq!(header.status, RequestStatus::SignedPaymentPayload);
 }
 
 #[test]
@@ -1135,7 +1190,7 @@ fn e2e_rate_limited_sign_attempt_is_audited() {
         .expect("request should pass");
 
     let throttled = agent
-        .get_signed_payload(&submitted.request_id)
+        .build_signed_evm_transaction(&submitted.request_id)
         .expect_err("signing should be throttled by rate limit");
     assert_eq!(
         throttled.reason_code,

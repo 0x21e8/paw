@@ -12,10 +12,14 @@ import { X402PaymentEngine } from "./x402-engine.js";
 import type {
   AgentWalletActor,
   AgentWalletConfig,
+  BuildSignedEvmTransactionInput,
+  BuildSignedEvmTransactionResult,
   BuildX402PaymentHeaderResult,
+  ExecuteRequestOptions,
+  ExecuteRequestResult,
   PaymentOptions,
+  RawTransactionProvider,
   RequestStatus,
-  SignedPayload,
   SubmitRequestResult,
   SubmitTxFinalityInput,
   TransferInput,
@@ -184,8 +188,58 @@ export class AgentWallet {
     return status;
   }
 
-  async getSignedPayload(requestId: string): Promise<SignedPayload> {
-    return this.canisterClient.getSignedPayload(requestId);
+  async buildSignedEvmTransaction(
+    input: BuildSignedEvmTransactionInput,
+  ): Promise<BuildSignedEvmTransactionResult> {
+    return this.canisterClient.buildSignedEvmTransaction(input);
+  }
+
+  async executeRequest(
+    requestId: string,
+    provider: RawTransactionProvider,
+    envelopeOptions: Omit<BuildSignedEvmTransactionInput, "requestId">,
+    options: ExecuteRequestOptions = {},
+  ): Promise<ExecuteRequestResult> {
+    if (options.waitForApproval) {
+      const waitOptions =
+        typeof options.waitForApproval === "object" ? options.waitForApproval : undefined;
+      const status = await this.waitForApproval(requestId, waitOptions);
+      if (status !== "Approved" && status !== "Processing") {
+        throw new AgentWalletError(
+          `Request is not executable after approval wait: ${requestId} is ${status}`,
+        );
+      }
+    }
+
+    const signed = await this.buildSignedEvmTransaction({
+      requestId,
+      ...envelopeOptions,
+    });
+
+    const broadcastResult = await provider.request({
+      method: "eth_sendRawTransaction",
+      params: [signed.signedTx.rawTxHex],
+    });
+    if (typeof broadcastResult !== "string") {
+      throw new AgentWalletError(
+        `RPC provider returned invalid eth_sendRawTransaction result type: ${typeof broadcastResult}`,
+      );
+    }
+    const broadcastTxHash = broadcastResult;
+    if (broadcastTxHash.toLowerCase() !== signed.signedTx.txHash.toLowerCase()) {
+      throw new AgentWalletError(
+        `Broadcast tx hash mismatch: expected ${signed.signedTx.txHash}, got ${broadcastTxHash}`,
+      );
+    }
+
+    const callbackStatus = await this.submitTxHash(requestId, broadcastTxHash);
+
+    return {
+      requestId,
+      signedTx: signed.signedTx,
+      broadcastTxHash,
+      callbackStatus,
+    };
   }
 
   async submitTxHash(requestId: string, txHash: string): Promise<RequestStatus> {

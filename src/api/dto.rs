@@ -207,6 +207,15 @@ impl ApiError {
 pub type ApiResult<T> = Result<T, ApiError>;
 
 #[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct BuildSignedEvmTransactionInput {
+    pub request_id: String,
+    pub nonce: String,
+    pub gas_limit: String,
+    pub max_fee_per_gas: String,
+    pub max_priority_fee_per_gas: String,
+}
+
+#[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct SubmitTxHashCallbackInput {
     pub request_id: String,
     pub tx_hash: String,

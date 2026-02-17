@@ -20,6 +20,10 @@ pub const DEFAULT_MAX_CALLBACK_FAILURE_REASON_BYTES: u32 = 2 * 1024;
 pub const DEFAULT_MAX_CLIENT_PROVIDED_ID_BYTES: u32 = 256;
 pub const DEFAULT_MAX_REQUESTS_PER_MINUTE_PER_AGENT: u32 = 120;
 pub const DEFAULT_MAX_ACTIVE_REQUESTS_PER_AGENT: u32 = 100;
+pub const DEFAULT_MAX_GAS_LIMIT: u64 = 30_000_000;
+pub const DEFAULT_MAX_MAX_FEE_PER_GAS: u128 = 5_000_000_000_000;
+pub const DEFAULT_MAX_MAX_PRIORITY_FEE_PER_GAS: u128 = 1_000_000_000_000;
+pub const DEFAULT_MAX_ESTIMATED_FEE_COST: u128 = 10_000_000_000_000_000_000;
 pub const DEFAULT_DEDUP_RETENTION_NS: u64 = 86_400_000_000_000;
 pub const DEFAULT_REPLAY_RETENTION_NS: u64 = 604_800_000_000_000;
 
@@ -61,6 +65,10 @@ pub struct RuntimeConfig {
     pub max_client_provided_id_bytes: u32,
     pub max_requests_per_minute_per_agent: u32,
     pub max_active_requests_per_agent: u32,
+    pub max_gas_limit: u64,
+    pub max_max_fee_per_gas: u128,
+    pub max_max_priority_fee_per_gas: u128,
+    pub max_estimated_fee_cost: u128,
     pub dedup_retention_ns: u64,
     pub replay_retention_ns: u64,
     pub read_apis_public: bool,
@@ -100,6 +108,10 @@ impl Default for RuntimeConfig {
             max_client_provided_id_bytes: DEFAULT_MAX_CLIENT_PROVIDED_ID_BYTES,
             max_requests_per_minute_per_agent: DEFAULT_MAX_REQUESTS_PER_MINUTE_PER_AGENT,
             max_active_requests_per_agent: DEFAULT_MAX_ACTIVE_REQUESTS_PER_AGENT,
+            max_gas_limit: DEFAULT_MAX_GAS_LIMIT,
+            max_max_fee_per_gas: DEFAULT_MAX_MAX_FEE_PER_GAS,
+            max_max_priority_fee_per_gas: DEFAULT_MAX_MAX_PRIORITY_FEE_PER_GAS,
+            max_estimated_fee_cost: DEFAULT_MAX_ESTIMATED_FEE_COST,
             dedup_retention_ns: DEFAULT_DEDUP_RETENTION_NS,
             replay_retention_ns: DEFAULT_REPLAY_RETENTION_NS,
             read_apis_public: true,
@@ -128,6 +140,10 @@ pub struct RuntimeConfigInput {
     pub max_client_provided_id_bytes: Option<u32>,
     pub max_requests_per_minute_per_agent: Option<u32>,
     pub max_active_requests_per_agent: Option<u32>,
+    pub max_gas_limit: Option<u64>,
+    pub max_max_fee_per_gas: Option<u128>,
+    pub max_max_priority_fee_per_gas: Option<u128>,
+    pub max_estimated_fee_cost: Option<u128>,
     pub dedup_retention_ns: Option<u64>,
     pub replay_retention_ns: Option<u64>,
     pub read_apis_public: Option<bool>,
@@ -194,6 +210,18 @@ impl RuntimeConfig {
         }
         if let Some(value) = input.max_active_requests_per_agent {
             config.max_active_requests_per_agent = value;
+        }
+        if let Some(value) = input.max_gas_limit {
+            config.max_gas_limit = value;
+        }
+        if let Some(value) = input.max_max_fee_per_gas {
+            config.max_max_fee_per_gas = value;
+        }
+        if let Some(value) = input.max_max_priority_fee_per_gas {
+            config.max_max_priority_fee_per_gas = value;
+        }
+        if let Some(value) = input.max_estimated_fee_cost {
+            config.max_estimated_fee_cost = value;
         }
         if let Some(value) = input.dedup_retention_ns {
             config.dedup_retention_ns = value;
@@ -271,6 +299,26 @@ impl RuntimeConfig {
             if value == 0 {
                 return Err(format!("{field} must be greater than zero"));
             }
+        }
+
+        for (field, value) in [
+            ("max_gas_limit", self.max_gas_limit as u128),
+            ("max_max_fee_per_gas", self.max_max_fee_per_gas),
+            (
+                "max_max_priority_fee_per_gas",
+                self.max_max_priority_fee_per_gas,
+            ),
+            ("max_estimated_fee_cost", self.max_estimated_fee_cost),
+        ] {
+            if value == 0 {
+                return Err(format!("{field} must be greater than zero"));
+            }
+        }
+
+        if self.max_max_priority_fee_per_gas > self.max_max_fee_per_gas {
+            return Err(
+                "max_max_priority_fee_per_gas cannot exceed max_max_fee_per_gas".to_string(),
+            );
         }
 
         if self.dedup_retention_ns == 0 {

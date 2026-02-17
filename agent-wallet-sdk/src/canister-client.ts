@@ -5,6 +5,8 @@ import type {
   AgentWalletRequest,
   AggregationFilter,
   AggregationRule,
+  BuildSignedEvmTransactionInput,
+  BuildSignedEvmTransactionResult,
   BuildX402PaymentHeaderInput,
   BuildX402PaymentHeaderResult,
   CandidResult,
@@ -33,7 +35,6 @@ import type {
   PolicyVersionRecord,
   RequestStatus,
   SetWalletPolicyBindingInput,
-  SignedPayload,
   SimulatePolicyDecisionInput,
   SubmitPolicyChangeInput,
   SubmitRequestInput,
@@ -660,11 +661,32 @@ export class AgentWalletCanisterClient {
     };
   }
 
-  async getSignedPayload(requestId: string): Promise<SignedPayload> {
-    const raw = unwrapResult(await this.actor.get_signed_payload(requestId));
+  async buildSignedEvmTransaction(
+    input: BuildSignedEvmTransactionInput,
+  ): Promise<BuildSignedEvmTransactionResult> {
+    const raw = unwrapResult(
+      await this.actor.build_signed_evm_transaction({
+        request_id: input.requestId,
+        nonce: input.nonce,
+        gas_limit: input.gasLimit,
+        max_fee_per_gas: input.maxFeePerGas,
+        max_priority_fee_per_gas: input.maxPriorityFeePerGas,
+      }),
+    );
+
     return {
-      canonicalPayload: raw.signed_payload.canonical_payload,
-      signatureHex: raw.signed_payload.signature_hex,
+      requestId: raw.request_id,
+      status: variantTag(raw.status) as RequestStatus,
+      signedTx: {
+        rawTxHex: raw.signed_tx.raw_tx_hex,
+        txHash: raw.signed_tx.tx_hash,
+        from: raw.signed_tx.from,
+        chainId: Number(raw.signed_tx.chain_id),
+        nonce: raw.signed_tx.nonce,
+        gasLimit: raw.signed_tx.gas_limit,
+        maxFeePerGas: raw.signed_tx.max_fee_per_gas,
+        maxPriorityFeePerGas: raw.signed_tx.max_priority_fee_per_gas,
+      },
     };
   }
 
@@ -858,7 +880,7 @@ export class AgentWalletCanisterClient {
         const request = await this.getRequest(requestId);
         return request.request.status;
       },
-      (status) => status !== "PendingApproval" && status !== "Created" && status !== "Processing",
+      (status) => status !== "PendingApproval" && status !== "Created",
       { timeoutMs, intervalMs },
     );
 

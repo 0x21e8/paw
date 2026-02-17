@@ -23,12 +23,15 @@ export const idlFactory = ({ IDL }) => {
   });
   const RuntimeConfigInput = IDL.Record({
     'max_explanation_bytes' : IDL.Opt(IDL.Nat32),
+    'max_gas_limit' : IDL.Opt(IDL.Nat64),
     'max_x402_payment_header_bytes' : IDL.Opt(IDL.Nat32),
+    'max_estimated_fee_cost' : IDL.Opt(IDL.Nat),
     'max_agent_label_bytes' : IDL.Opt(IDL.Nat32),
     'ecdsa_key_name' : IDL.Opt(IDL.Text),
     'allowed_x402_networks' : IDL.Opt(IDL.Vec(IDL.Text)),
     'replay_retention_ns' : IDL.Opt(IDL.Nat64),
     'max_active_requests_per_agent' : IDL.Opt(IDL.Nat32),
+    'max_max_priority_fee_per_gas' : IDL.Opt(IDL.Nat),
     'max_x402_payment_response_bytes' : IDL.Opt(IDL.Nat32),
     'max_x402_failure_detail_bytes' : IDL.Opt(IDL.Nat32),
     'require_signup_invite_code' : IDL.Opt(IDL.Bool),
@@ -40,6 +43,7 @@ export const idlFactory = ({ IDL }) => {
     'max_agent_metadata_bytes' : IDL.Opt(IDL.Nat32),
     'max_callback_failure_reason_bytes' : IDL.Opt(IDL.Nat32),
     'max_client_provided_id_bytes' : IDL.Opt(IDL.Nat32),
+    'max_max_fee_per_gas' : IDL.Opt(IDL.Nat),
     'facilitator_capabilities' : IDL.Opt(
       IDL.Vec(FacilitatorCapabilityEntryInput)
     ),
@@ -156,15 +160,12 @@ export const idlFactory = ({ IDL }) => {
     'Ok' : PolicyChangeRequestRecord,
     'Err' : ApiError,
   });
-  const X402CapabilityInput = IDL.Record({
-    'scheme' : IDL.Text,
-    'network' : IDL.Text,
-  });
-  const BuildX402PaymentHeaderInput = IDL.Record({
+  const BuildSignedEvmTransactionInput = IDL.Record({
     'request_id' : IDL.Text,
+    'max_priority_fee_per_gas' : IDL.Text,
+    'max_fee_per_gas' : IDL.Text,
     'nonce' : IDL.Text,
-    'facilitator_url' : IDL.Text,
-    'supported_capabilities' : IDL.Vec(X402CapabilityInput),
+    'gas_limit' : IDL.Text,
   });
   const RequestStatus = IDL.Variant({
     'SignedPaymentPayload' : IDL.Null,
@@ -180,12 +181,41 @@ export const idlFactory = ({ IDL }) => {
     'Processing' : IDL.Null,
     'Created' : IDL.Null,
   });
+  const SignedEvmTransaction = IDL.Record({
+    'max_priority_fee_per_gas' : IDL.Text,
+    'from' : IDL.Text,
+    'raw_tx_hex' : IDL.Text,
+    'max_fee_per_gas' : IDL.Text,
+    'chain_id' : IDL.Nat64,
+    'nonce' : IDL.Text,
+    'gas_limit' : IDL.Text,
+    'tx_hash' : IDL.Text,
+  });
+  const BuildSignedEvmTransactionResponse = IDL.Record({
+    'request_id' : IDL.Text,
+    'status' : RequestStatus,
+    'signed_tx' : SignedEvmTransaction,
+  });
+  const Result_3 = IDL.Variant({
+    'Ok' : BuildSignedEvmTransactionResponse,
+    'Err' : ApiError,
+  });
+  const X402CapabilityInput = IDL.Record({
+    'scheme' : IDL.Text,
+    'network' : IDL.Text,
+  });
+  const BuildX402PaymentHeaderInput = IDL.Record({
+    'request_id' : IDL.Text,
+    'nonce' : IDL.Text,
+    'facilitator_url' : IDL.Text,
+    'supported_capabilities' : IDL.Vec(X402CapabilityInput),
+  });
   const BuildX402PaymentHeaderResponse = IDL.Record({
     'request_id' : IDL.Text,
     'status' : RequestStatus,
     'payment_header' : IDL.Text,
   });
-  const Result_3 = IDL.Variant({
+  const Result_4 = IDL.Variant({
     'Ok' : BuildX402PaymentHeaderResponse,
     'Err' : ApiError,
   });
@@ -216,7 +246,7 @@ export const idlFactory = ({ IDL }) => {
     'agent' : AgentRecord,
     'invite_status' : InviteStatus,
   });
-  const Result_4 = IDL.Variant({
+  const Result_5 = IDL.Variant({
     'Ok' : ClaimAgentInviteResponse,
     'Err' : ApiError,
   });
@@ -224,7 +254,7 @@ export const idlFactory = ({ IDL }) => {
     'request_id' : IDL.Text,
     'reason' : IDL.Opt(IDL.Text),
   });
-  const Result_5 = IDL.Variant({ 'Ok' : RequestStatus, 'Err' : ApiError });
+  const Result_6 = IDL.Variant({ 'Ok' : RequestStatus, 'Err' : ApiError });
   const CreateAgentInput = IDL.Record({
     'principal' : IDL.Principal,
     'metadata' : IDL.Opt(IDL.Text),
@@ -232,7 +262,7 @@ export const idlFactory = ({ IDL }) => {
     'policy_binding' : IDL.Opt(IDL.Text),
   });
   const CreateAgentResponse = IDL.Record({ 'agent' : AgentRecord });
-  const Result_6 = IDL.Variant({
+  const Result_7 = IDL.Variant({
     'Ok' : CreateAgentResponse,
     'Err' : ApiError,
   });
@@ -250,7 +280,7 @@ export const idlFactory = ({ IDL }) => {
     'invite_id' : IDL.Text,
     'expires_at_ns' : IDL.Nat64,
   });
-  const Result_7 = IDL.Variant({
+  const Result_8 = IDL.Variant({
     'Ok' : CreateAgentInviteResponse,
     'Err' : ApiError,
   });
@@ -271,7 +301,7 @@ export const idlFactory = ({ IDL }) => {
     'head' : PolicyHead,
     'version' : PolicyVersionRecord,
   });
-  const Result_8 = IDL.Variant({
+  const Result_9 = IDL.Variant({
     'Ok' : CreatePolicyResponse,
     'Err' : ApiError,
   });
@@ -284,7 +314,7 @@ export const idlFactory = ({ IDL }) => {
     'invite_code' : IDL.Text,
     'expires_at_ns' : IDL.Opt(IDL.Nat64),
   });
-  const Result_9 = IDL.Variant({
+  const Result_10 = IDL.Variant({
     'Ok' : CreateUserSignupInviteCodeResponse,
     'Err' : ApiError,
   });
@@ -304,12 +334,12 @@ export const idlFactory = ({ IDL }) => {
     'wallet_id' : IDL.Text,
   });
   const CreateWalletResponse = IDL.Record({ 'wallet' : AgentWallet });
-  const Result_10 = IDL.Variant({
+  const Result_11 = IDL.Variant({
     'Ok' : CreateWalletResponse,
     'Err' : ApiError,
   });
   const GetAgentResponse = IDL.Record({ 'agent' : AgentRecord });
-  const Result_11 = IDL.Variant({ 'Ok' : GetAgentResponse, 'Err' : ApiError });
+  const Result_12 = IDL.Variant({ 'Ok' : GetAgentResponse, 'Err' : ApiError });
   const AgentInviteView = IDL.Record({
     'status' : InviteStatus,
     'claimed_by' : IDL.Opt(IDL.Principal),
@@ -327,7 +357,7 @@ export const idlFactory = ({ IDL }) => {
     'wallet_id' : IDL.Opt(IDL.Text),
   });
   const GetInviteResponse = IDL.Record({ 'invite' : AgentInviteView });
-  const Result_12 = IDL.Variant({ 'Ok' : GetInviteResponse, 'Err' : ApiError });
+  const Result_13 = IDL.Variant({ 'Ok' : GetInviteResponse, 'Err' : ApiError });
   const HumanUser = IDL.Record({
     'principal' : IDL.Principal,
     'updated_at_ns' : IDL.Nat64,
@@ -336,8 +366,8 @@ export const idlFactory = ({ IDL }) => {
     'created_at_ns' : IDL.Nat64,
   });
   const GetMyUserResponse = IDL.Record({ 'user' : HumanUser });
-  const Result_13 = IDL.Variant({ 'Ok' : GetMyUserResponse, 'Err' : ApiError });
-  const Result_14 = IDL.Variant({
+  const Result_14 = IDL.Variant({ 'Ok' : GetMyUserResponse, 'Err' : ApiError });
+  const Result_15 = IDL.Variant({
     'Ok' : PolicyVersionRecord,
     'Err' : ApiError,
   });
@@ -349,10 +379,6 @@ export const idlFactory = ({ IDL }) => {
     'AutoApprove' : IDL.Null,
     'Deny' : IDL.Null,
     'Escalate' : IDL.Null,
-  });
-  const SignedPayload = IDL.Record({
-    'canonical_payload' : IDL.Text,
-    'signature_hex' : IDL.Text,
   });
   const X402RetryArtifacts = IDL.Record({
     'payment_header' : IDL.Opt(IDL.Text),
@@ -404,8 +430,8 @@ export const idlFactory = ({ IDL }) => {
     'policy_decision' : PolicyDecision,
     'terminal_block_number' : IDL.Opt(IDL.Nat64),
     'explanation' : IDL.Text,
-    'signed_payload' : IDL.Opt(SignedPayload),
     'terminal_reason' : IDL.Opt(IDL.Text),
+    'signed_tx' : IDL.Opt(SignedEvmTransaction),
     'agent_principal' : IDL.Principal,
     'updated_at_ns' : IDL.Nat64,
     'x402_payment' : IDL.Opt(X402PaymentContext),
@@ -442,17 +468,8 @@ export const idlFactory = ({ IDL }) => {
     'audit_events_total' : IDL.Nat64,
     'audit_events' : IDL.Vec(AuditEvent),
   });
-  const Result_15 = IDL.Variant({
-    'Ok' : GetRequestResponse,
-    'Err' : ApiError,
-  });
-  const GetSignedPayloadResponse = IDL.Record({
-    'request_id' : IDL.Text,
-    'status' : RequestStatus,
-    'signed_payload' : SignedPayload,
-  });
   const Result_16 = IDL.Variant({
-    'Ok' : GetSignedPayloadResponse,
+    'Ok' : GetRequestResponse,
     'Err' : ApiError,
   });
   const SignupPolicyResponse = IDL.Record({
@@ -629,46 +646,50 @@ export const idlFactory = ({ IDL }) => {
         [Result_2],
         [],
       ),
-    'build_x402_payment_header' : IDL.Func(
-        [BuildX402PaymentHeaderInput],
+    'build_signed_evm_transaction' : IDL.Func(
+        [BuildSignedEvmTransactionInput],
         [Result_3],
         [],
       ),
-    'claim_agent_invite' : IDL.Func([ClaimAgentInviteInput], [Result_4], []),
+    'build_x402_payment_header' : IDL.Func(
+        [BuildX402PaymentHeaderInput],
+        [Result_4],
+        [],
+      ),
+    'claim_agent_invite' : IDL.Func([ClaimAgentInviteInput], [Result_5], []),
     'controller_cancel_request' : IDL.Func(
         [ControllerCancelRequestInput],
-        [Result_5],
+        [Result_6],
         [],
       ),
-    'create_agent' : IDL.Func([CreateAgentInput], [Result_6], []),
-    'create_agent_invite' : IDL.Func([CreateAgentInviteInput], [Result_7], []),
-    'create_policy' : IDL.Func([CreatePolicyInput], [Result_8], []),
+    'create_agent' : IDL.Func([CreateAgentInput], [Result_7], []),
+    'create_agent_invite' : IDL.Func([CreateAgentInviteInput], [Result_8], []),
+    'create_policy' : IDL.Func([CreatePolicyInput], [Result_9], []),
     'create_user_signup_invite_code' : IDL.Func(
         [CreateUserSignupInviteCodeInput],
-        [Result_9],
+        [Result_10],
         [],
       ),
-    'create_wallet' : IDL.Func([CreateWalletInput], [Result_10], []),
+    'create_wallet' : IDL.Func([CreateWalletInput], [Result_11], []),
     'deactivate_policy' : IDL.Func(
         [UpdatePolicyLifecycleInput],
         [Result_1],
         [],
       ),
-    'get_agent' : IDL.Func([IDL.Text], [Result_11], ['query']),
-    'get_invite' : IDL.Func([IDL.Text], [Result_12], ['query']),
-    'get_my_user' : IDL.Func([], [Result_13], ['query']),
+    'get_agent' : IDL.Func([IDL.Text], [Result_12], ['query']),
+    'get_invite' : IDL.Func([IDL.Text], [Result_13], ['query']),
+    'get_my_user' : IDL.Func([], [Result_14], ['query']),
     'get_policy' : IDL.Func([IDL.Text], [Result_1], ['query']),
     'get_policy_version' : IDL.Func(
         [IDL.Text, IDL.Opt(IDL.Nat64)],
-        [Result_14],
+        [Result_15],
         ['query'],
       ),
     'get_request' : IDL.Func(
         [IDL.Text, IDL.Opt(PaginationInput)],
-        [Result_15],
+        [Result_16],
         ['query'],
       ),
-    'get_signed_payload' : IDL.Func([IDL.Text], [Result_16], []),
     'get_signup_policy' : IDL.Func([], [SignupPolicyResponse], ['query']),
     'get_wallet' : IDL.Func([IDL.Text], [Result_17], ['query']),
     'get_wallet_policy_binding' : IDL.Func([IDL.Text], [Result_18], ['query']),
@@ -743,17 +764,17 @@ export const idlFactory = ({ IDL }) => {
       ),
     'submit_request_approval' : IDL.Func(
         [IDL.Text, ApprovalDecision],
-        [Result_5],
+        [Result_6],
         [],
       ),
     'submit_tx_finality_callback' : IDL.Func(
         [SubmitTxFinalityCallbackInput],
-        [Result_5],
+        [Result_6],
         [],
       ),
     'submit_tx_hash_callback' : IDL.Func(
         [SubmitTxHashCallbackInput],
-        [Result_5],
+        [Result_6],
         [],
       ),
     'submit_x402_payment_request' : IDL.Func(
@@ -763,7 +784,7 @@ export const idlFactory = ({ IDL }) => {
       ),
     'submit_x402_payment_result' : IDL.Func(
         [SubmitX402PaymentResultInput],
-        [Result_5],
+        [Result_6],
         [],
       ),
     'suspend_agent' : IDL.Func([IDL.Text], [Result], []),
@@ -785,12 +806,15 @@ export const init = ({ IDL }) => {
   });
   const RuntimeConfigInput = IDL.Record({
     'max_explanation_bytes' : IDL.Opt(IDL.Nat32),
+    'max_gas_limit' : IDL.Opt(IDL.Nat64),
     'max_x402_payment_header_bytes' : IDL.Opt(IDL.Nat32),
+    'max_estimated_fee_cost' : IDL.Opt(IDL.Nat),
     'max_agent_label_bytes' : IDL.Opt(IDL.Nat32),
     'ecdsa_key_name' : IDL.Opt(IDL.Text),
     'allowed_x402_networks' : IDL.Opt(IDL.Vec(IDL.Text)),
     'replay_retention_ns' : IDL.Opt(IDL.Nat64),
     'max_active_requests_per_agent' : IDL.Opt(IDL.Nat32),
+    'max_max_priority_fee_per_gas' : IDL.Opt(IDL.Nat),
     'max_x402_payment_response_bytes' : IDL.Opt(IDL.Nat32),
     'max_x402_failure_detail_bytes' : IDL.Opt(IDL.Nat32),
     'require_signup_invite_code' : IDL.Opt(IDL.Bool),
@@ -802,6 +826,7 @@ export const init = ({ IDL }) => {
     'max_agent_metadata_bytes' : IDL.Opt(IDL.Nat32),
     'max_callback_failure_reason_bytes' : IDL.Opt(IDL.Nat32),
     'max_client_provided_id_bytes' : IDL.Opt(IDL.Nat32),
+    'max_max_fee_per_gas' : IDL.Opt(IDL.Nat),
     'facilitator_capabilities' : IDL.Opt(
       IDL.Vec(FacilitatorCapabilityEntryInput)
     ),

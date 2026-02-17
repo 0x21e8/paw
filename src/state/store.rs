@@ -1718,7 +1718,7 @@ mod tests {
                 reason_code: "policy_allow::matched".to_string(),
                 evaluated_policies: vec!["pol-1".to_string()],
             },
-            signed_payload: None,
+            signed_tx: None,
             tx_hash: None,
             terminal_block_number: None,
             terminal_reason: None,

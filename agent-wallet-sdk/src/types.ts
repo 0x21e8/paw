@@ -260,9 +260,29 @@ export interface BuildX402PaymentHeaderResult {
   paymentHeader: string;
 }
 
-export interface SignedPayload {
-  canonicalPayload: string;
-  signatureHex: string;
+export interface BuildSignedEvmTransactionInput {
+  requestId: string;
+  nonce: string;
+  gasLimit: string;
+  maxFeePerGas: string;
+  maxPriorityFeePerGas: string;
+}
+
+export interface SignedEvmTransaction {
+  rawTxHex: string;
+  txHash: string;
+  from: string;
+  chainId: number;
+  nonce: string;
+  gasLimit: string;
+  maxFeePerGas: string;
+  maxPriorityFeePerGas: string;
+}
+
+export interface BuildSignedEvmTransactionResult {
+  requestId: string;
+  status: RequestStatus;
+  signedTx: SignedEvmTransaction;
 }
 
 export interface SubmitTxFinalityInput {
@@ -310,6 +330,24 @@ export interface WalletInfo {
 export interface PollOptions {
   timeoutMs?: number;
   intervalMs?: number;
+}
+
+export interface RawTransactionProvider {
+  request(input: {
+    method: string;
+    params: unknown[];
+  }): Promise<unknown>;
+}
+
+export interface ExecuteRequestOptions {
+  waitForApproval?: boolean | PollOptions;
+}
+
+export interface ExecuteRequestResult {
+  requestId: string;
+  signedTx: SignedEvmTransaction;
+  broadcastTxHash: string;
+  callbackStatus: RequestStatus;
 }
 
 export interface PaymentOptions {
@@ -455,11 +493,25 @@ export interface AgentWalletActor {
       audit_events: unknown[];
     }>
   >;
-  get_signed_payload(requestId: string): Promise<
+  build_signed_evm_transaction(input: {
+    request_id: string;
+    nonce: string;
+    gas_limit: string;
+    max_fee_per_gas: string;
+    max_priority_fee_per_gas: string;
+  }): Promise<
     CandidResult<{
-      signed_payload: {
-        canonical_payload: string;
-        signature_hex: string;
+      request_id: string;
+      status: unknown;
+      signed_tx: {
+        raw_tx_hex: string;
+        tx_hash: string;
+        from: string;
+        chain_id: bigint;
+        nonce: string;
+        gas_limit: string;
+        max_fee_per_gas: string;
+        max_priority_fee_per_gas: string;
       };
     }>
   >;

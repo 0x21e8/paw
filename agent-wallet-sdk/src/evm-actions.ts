@@ -36,7 +36,7 @@ export class EvmActions {
       explanation: input.explanation,
       dedupKey: input.dedupKey,
       intent: {
-        method: "evm_transfer",
+        method: "eth_sendTransaction",
         chainId: input.chainId,
         evm: {
           kind: "Transfer",
@@ -54,7 +54,7 @@ export class EvmActions {
       explanation: input.explanation,
       dedupKey: input.dedupKey,
       intent: {
-        method: "evm_approve",
+        method: "eth_sendTransaction",
         chainId: input.chainId,
         evm: {
           kind: "Approve",
@@ -72,7 +72,7 @@ export class EvmActions {
       explanation: input.explanation,
       dedupKey: input.dedupKey,
       intent: {
-        method: "evm_contract_call",
+        method: "eth_sendTransaction",
         chainId: input.chainId,
         evm: {
           kind: "ContractCall",

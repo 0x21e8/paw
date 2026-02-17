@@ -1,10 +1,10 @@
 mod support;
 
 use backend::api::dto::{
-    ApiResult, ControllerCancelRequestInput, SubmitAgentWalletRequestInput,
-    SubmitTxFinalityCallbackInput, SubmitTxHashCallbackInput,
+    ApiResult, BuildSignedEvmTransactionInput, ControllerCancelRequestInput,
+    SubmitAgentWalletRequestInput, SubmitTxFinalityCallbackInput, SubmitTxHashCallbackInput,
 };
-use backend::domain::execution::{GetSignedPayloadResponse, TxFinalityStatus};
+use backend::domain::execution::{BuildSignedEvmTransactionResponse, TxFinalityStatus};
 use backend::domain::policy::{
     AggregationRule, ConditionOperator, PolicyAction, PolicyCondition, PolicyRule, PolicySpec,
 };
@@ -182,12 +182,19 @@ fn settled_amounts_remain_counted_within_window() {
     );
     let first = first.expect("first request should pass");
 
-    let _: ApiResult<GetSignedPayloadResponse> = update_call(
+    let _: ApiResult<BuildSignedEvmTransactionResponse> = update_call(
         &pic,
         canister_id,
         agent_principal,
-        "get_signed_payload",
-        encode_one(first.request_id.clone()).expect("request id should encode"),
+        "build_signed_evm_transaction",
+        encode_one(BuildSignedEvmTransactionInput {
+            request_id: first.request_id.clone(),
+            nonce: "1".to_string(),
+            gas_limit: "21000".to_string(),
+            max_fee_per_gas: "1000000000".to_string(),
+            max_priority_fee_per_gas: "100000000".to_string(),
+        })
+        .expect("request id should encode"),
     );
 
     let _: ApiResult<RequestStatus> = update_call(

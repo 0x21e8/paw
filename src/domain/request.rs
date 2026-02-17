@@ -2,7 +2,7 @@ use candid::{CandidType, Principal};
 use serde::{Deserialize, Serialize};
 
 use crate::domain::audit::ReasonCode;
-use crate::domain::execution::SignedPayload;
+use crate::domain::execution::SignedEvmTransaction;
 use crate::domain::policy::{PolicyDecision, PolicyExplain};
 
 #[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
@@ -149,7 +149,7 @@ pub struct AgentWalletRequest {
     pub policy_decision: PolicyDecision,
     pub policy_explain: PolicyExplain,
     #[serde(default)]
-    pub signed_payload: Option<SignedPayload>,
+    pub signed_tx: Option<SignedEvmTransaction>,
     #[serde(default)]
     pub tx_hash: Option<String>,
     #[serde(default)]
@@ -266,7 +266,7 @@ mod tests {
                 reason_code: "policy_allow::matched".to_string(),
                 evaluated_policies: vec!["pol-1".to_string()],
             },
-            signed_payload: None,
+            signed_tx: None,
             tx_hash: None,
             terminal_block_number: None,
             terminal_reason: None,

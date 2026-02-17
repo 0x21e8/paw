@@ -11,6 +11,7 @@ TypeScript SDK for the Agent Wallet ICP canister.
 - Typed canister client with Candid option/variant normalization
 - x402 payment orchestration (`fetchWithPayment`)
 - EVM intent helpers (`transfer`, `approve`, `contractCall`)
+- Raw transaction helpers (`buildSignedEvmTransaction`, `executeRequest`)
 - Optional MCP adapter (`createMcpToolServer`)
 - Reusable skill bundle in `./skill`
 
@@ -35,6 +36,28 @@ const response = await wallet.fetchWithPayment(
 );
 
 console.log(response.status);
+
+const execution = await wallet.executeRequest(
+  "req-123",
+  {
+    request: ({ method, params }) =>
+      provider.request({
+        method,
+        params,
+      }),
+  },
+  {
+    nonce: "7",
+    gasLimit: "21000",
+    maxFeePerGas: "1000000000",
+    maxPriorityFeePerGas: "100000000",
+  },
+  {
+    waitForApproval: true,
+  },
+);
+
+console.log(execution.broadcastTxHash);
 ```
 
 ## Skill

@@ -58,8 +58,8 @@ export interface AgentWalletRequest {
   'policy_decision' : PolicyDecision,
   'terminal_block_number' : [] | [bigint],
   'explanation' : string,
-  'signed_payload' : [] | [SignedPayload],
   'terminal_reason' : [] | [string],
+  'signed_tx' : [] | [SignedEvmTransaction],
   'agent_principal' : Principal,
   'updated_at_ns' : bigint,
   'x402_payment' : [] | [X402PaymentContext],
@@ -105,6 +105,18 @@ export type AuditEventType = { 'TransitionRejected' : null } |
   { 'SpendHoldReleased' : null } |
   { 'ExecutionMetadataUpdated' : null } |
   { 'StatusTransition' : null };
+export interface BuildSignedEvmTransactionInput {
+  'request_id' : string,
+  'max_priority_fee_per_gas' : string,
+  'max_fee_per_gas' : string,
+  'nonce' : string,
+  'gas_limit' : string,
+}
+export interface BuildSignedEvmTransactionResponse {
+  'request_id' : string,
+  'status' : RequestStatus,
+  'signed_tx' : SignedEvmTransaction,
+}
 export interface BuildX402PaymentHeaderInput {
   'request_id' : string,
   'nonce' : string,
@@ -211,11 +223,6 @@ export interface GetRequestResponse {
   'audit_events_total' : bigint,
   'audit_events' : Array<AuditEvent>,
 }
-export interface GetSignedPayloadResponse {
-  'request_id' : string,
-  'status' : RequestStatus,
-  'signed_payload' : SignedPayload,
-}
 export interface GetWalletResponse { 'wallet' : AgentWallet }
 export interface HumanUser {
   'principal' : Principal,
@@ -224,10 +231,7 @@ export interface HumanUser {
   'display_name' : [] | [string],
   'created_at_ns' : bigint,
 }
-export interface InitArgs {
-  'config' : [] | [RuntimeConfigInput],
-  'approvers' : Array<Principal>,
-}
+export interface InitArgs { 'config' : [] | [RuntimeConfigInput] }
 export type InviteStatus = { 'Claimed' : null } |
   { 'Revoked' : null } |
   { 'Expired' : null } |
@@ -369,19 +373,19 @@ export type Result = { 'Ok' : AgentStatus } |
   { 'Err' : ApiError };
 export type Result_1 = { 'Ok' : PolicyHead } |
   { 'Err' : ApiError };
-export type Result_10 = { 'Ok' : CreateWalletResponse } |
+export type Result_10 = { 'Ok' : CreateUserSignupInviteCodeResponse } |
   { 'Err' : ApiError };
-export type Result_11 = { 'Ok' : GetAgentResponse } |
+export type Result_11 = { 'Ok' : CreateWalletResponse } |
   { 'Err' : ApiError };
-export type Result_12 = { 'Ok' : GetInviteResponse } |
+export type Result_12 = { 'Ok' : GetAgentResponse } |
   { 'Err' : ApiError };
-export type Result_13 = { 'Ok' : GetMyUserResponse } |
+export type Result_13 = { 'Ok' : GetInviteResponse } |
   { 'Err' : ApiError };
-export type Result_14 = { 'Ok' : PolicyVersionRecord } |
+export type Result_14 = { 'Ok' : GetMyUserResponse } |
   { 'Err' : ApiError };
-export type Result_15 = { 'Ok' : GetRequestResponse } |
+export type Result_15 = { 'Ok' : PolicyVersionRecord } |
   { 'Err' : ApiError };
-export type Result_16 = { 'Ok' : GetSignedPayloadResponse } |
+export type Result_16 = { 'Ok' : GetRequestResponse } |
   { 'Err' : ApiError };
 export type Result_17 = { 'Ok' : GetWalletResponse } |
   { 'Err' : ApiError };
@@ -405,38 +409,43 @@ export type Result_25 = { 'Ok' : SubmitAgentWalletRequestResponse } |
   { 'Err' : ApiError };
 export type Result_26 = { 'Ok' : SubmitPolicyChangeResponse } |
   { 'Err' : ApiError };
-export type Result_3 = { 'Ok' : BuildX402PaymentHeaderResponse } |
+export type Result_3 = { 'Ok' : BuildSignedEvmTransactionResponse } |
   { 'Err' : ApiError };
-export type Result_4 = { 'Ok' : ClaimAgentInviteResponse } |
+export type Result_4 = { 'Ok' : BuildX402PaymentHeaderResponse } |
   { 'Err' : ApiError };
-export type Result_5 = { 'Ok' : RequestStatus } |
+export type Result_5 = { 'Ok' : ClaimAgentInviteResponse } |
   { 'Err' : ApiError };
-export type Result_6 = { 'Ok' : CreateAgentResponse } |
+export type Result_6 = { 'Ok' : RequestStatus } |
   { 'Err' : ApiError };
-export type Result_7 = { 'Ok' : CreateAgentInviteResponse } |
+export type Result_7 = { 'Ok' : CreateAgentResponse } |
   { 'Err' : ApiError };
-export type Result_8 = { 'Ok' : CreatePolicyResponse } |
+export type Result_8 = { 'Ok' : CreateAgentInviteResponse } |
   { 'Err' : ApiError };
-export type Result_9 = { 'Ok' : CreateUserSignupInviteCodeResponse } |
+export type Result_9 = { 'Ok' : CreatePolicyResponse } |
   { 'Err' : ApiError };
 export interface RuntimeConfigInput {
   'max_explanation_bytes' : [] | [number],
+  'max_gas_limit' : [] | [bigint],
   'max_x402_payment_header_bytes' : [] | [number],
-  'ecdsa_key_name_candidates' : [] | [Array<string>],
+  'max_estimated_fee_cost' : [] | [bigint],
   'max_agent_label_bytes' : [] | [number],
+  'ecdsa_key_name' : [] | [string],
   'allowed_x402_networks' : [] | [Array<string>],
   'replay_retention_ns' : [] | [bigint],
   'max_active_requests_per_agent' : [] | [number],
+  'max_max_priority_fee_per_gas' : [] | [bigint],
   'max_x402_payment_response_bytes' : [] | [number],
   'max_x402_failure_detail_bytes' : [] | [number],
   'require_signup_invite_code' : [] | [boolean],
   'max_x402_nonce_bytes' : [] | [number],
   'max_dedup_key_bytes' : [] | [number],
   'max_requests_per_minute_per_agent' : [] | [number],
+  'signing_backend' : [] | [SigningBackend],
   'max_invite_label_override_bytes' : [] | [number],
   'max_agent_metadata_bytes' : [] | [number],
   'max_callback_failure_reason_bytes' : [] | [number],
   'max_client_provided_id_bytes' : [] | [number],
+  'max_max_fee_per_gas' : [] | [bigint],
   'facilitator_capabilities' : [] | [Array<FacilitatorCapabilityEntryInput>],
   'max_x402_payment_required_header_bytes' : [] | [number],
   'dedup_retention_ns' : [] | [bigint],
@@ -446,10 +455,20 @@ export interface SetWalletPolicyBindingInput {
   'policy_ids' : Array<string>,
   'wallet_id' : string,
 }
-export interface SignedPayload {
-  'canonical_payload' : string,
-  'signature_hex' : string,
+export interface SignedEvmTransaction {
+  'max_priority_fee_per_gas' : string,
+  'from' : string,
+  'raw_tx_hex' : string,
+  'max_fee_per_gas' : string,
+  'chain_id' : bigint,
+  'nonce' : string,
+  'gas_limit' : string,
+  'tx_hash' : string,
 }
+export type SigningBackend = {
+    'ChainKeyTestingCanister' : { 'canister_id' : Principal }
+  } |
+  { 'ManagementCanister' : null };
 export interface SignupPolicyResponse { 'require_signup_invite_code' : boolean }
 export interface SimulatePolicyDecisionInput {
   'method' : string,
@@ -547,31 +566,34 @@ export interface _SERVICE {
   'activate_agent' : ActorMethod<[string], Result>,
   'activate_policy' : ActorMethod<[UpdatePolicyLifecycleInput], Result_1>,
   'approve_policy_change' : ActorMethod<[string, ApprovalDecision], Result_2>,
-  'build_x402_payment_header' : ActorMethod<
-    [BuildX402PaymentHeaderInput],
+  'build_signed_evm_transaction' : ActorMethod<
+    [BuildSignedEvmTransactionInput],
     Result_3
   >,
-  'claim_agent_invite' : ActorMethod<[ClaimAgentInviteInput], Result_4>,
+  'build_x402_payment_header' : ActorMethod<
+    [BuildX402PaymentHeaderInput],
+    Result_4
+  >,
+  'claim_agent_invite' : ActorMethod<[ClaimAgentInviteInput], Result_5>,
   'controller_cancel_request' : ActorMethod<
     [ControllerCancelRequestInput],
-    Result_5
+    Result_6
   >,
-  'create_agent' : ActorMethod<[CreateAgentInput], Result_6>,
-  'create_agent_invite' : ActorMethod<[CreateAgentInviteInput], Result_7>,
-  'create_policy' : ActorMethod<[CreatePolicyInput], Result_8>,
+  'create_agent' : ActorMethod<[CreateAgentInput], Result_7>,
+  'create_agent_invite' : ActorMethod<[CreateAgentInviteInput], Result_8>,
+  'create_policy' : ActorMethod<[CreatePolicyInput], Result_9>,
   'create_user_signup_invite_code' : ActorMethod<
     [CreateUserSignupInviteCodeInput],
-    Result_9
+    Result_10
   >,
-  'create_wallet' : ActorMethod<[CreateWalletInput], Result_10>,
+  'create_wallet' : ActorMethod<[CreateWalletInput], Result_11>,
   'deactivate_policy' : ActorMethod<[UpdatePolicyLifecycleInput], Result_1>,
-  'get_agent' : ActorMethod<[string], Result_11>,
-  'get_invite' : ActorMethod<[string], Result_12>,
-  'get_my_user' : ActorMethod<[], Result_13>,
+  'get_agent' : ActorMethod<[string], Result_12>,
+  'get_invite' : ActorMethod<[string], Result_13>,
+  'get_my_user' : ActorMethod<[], Result_14>,
   'get_policy' : ActorMethod<[string], Result_1>,
-  'get_policy_version' : ActorMethod<[string, [] | [bigint]], Result_14>,
-  'get_request' : ActorMethod<[string, [] | [PaginationInput]], Result_15>,
-  'get_signed_payload' : ActorMethod<[string], Result_16>,
+  'get_policy_version' : ActorMethod<[string, [] | [bigint]], Result_15>,
+  'get_request' : ActorMethod<[string, [] | [PaginationInput]], Result_16>,
   'get_signup_policy' : ActorMethod<[], SignupPolicyResponse>,
   'get_wallet' : ActorMethod<[string], Result_17>,
   'get_wallet_policy_binding' : ActorMethod<[string], Result_18>,
@@ -628,14 +650,14 @@ export interface _SERVICE {
     Result_25
   >,
   'submit_policy_change' : ActorMethod<[SubmitPolicyChangeInput], Result_26>,
-  'submit_request_approval' : ActorMethod<[string, ApprovalDecision], Result_5>,
+  'submit_request_approval' : ActorMethod<[string, ApprovalDecision], Result_6>,
   'submit_tx_finality_callback' : ActorMethod<
     [SubmitTxFinalityCallbackInput],
-    Result_5
+    Result_6
   >,
   'submit_tx_hash_callback' : ActorMethod<
     [SubmitTxHashCallbackInput],
-    Result_5
+    Result_6
   >,
   'submit_x402_payment_request' : ActorMethod<
     [SubmitX402PaymentRequestInput],
@@ -643,7 +665,7 @@ export interface _SERVICE {
   >,
   'submit_x402_payment_result' : ActorMethod<
     [SubmitX402PaymentResultInput],
-    Result_5
+    Result_6
   >,
   'suspend_agent' : ActorMethod<[string], Result>,
 }

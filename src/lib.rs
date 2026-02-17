@@ -1,23 +1,26 @@
 use candid::Principal;
+use k256::ecdsa::Signature;
+#[cfg(not(test))]
+use k256::ecdsa::{RecoveryId, VerifyingKey};
 use k256::elliptic_curve::sec1::ToEncodedPoint;
 use sha3::{Digest, Keccak256};
 
 use crate::api::dto::{
-    AgentStatus, ApiError, ApiResult, BuildX402PaymentHeaderInput, BuildX402PaymentHeaderResponse,
-    ClaimAgentInviteInput, ClaimAgentInviteResponse, ControllerCancelRequestInput,
-    CreateAgentInput, CreateAgentInviteInput, CreateAgentInviteResponse, CreateAgentResponse,
-    CreatePolicyInput, CreatePolicyResponse, CreateUserSignupInviteCodeInput,
-    CreateUserSignupInviteCodeResponse, CreateWalletInput, CreateWalletResponse, GetAgentResponse,
-    GetInviteResponse, GetMyUserResponse, GetRequestResponse, GetWalletResponse, InitArgs,
-    ListInvitesResponse, ListPendingApprovalsResponse, ListPoliciesResponse,
-    ListPolicyChangeRequestsResponse, ListPolicyVersionsResponse,
-    ListUserSignupInviteCodesResponse, ListWalletRequestsResponse, ListWalletsResponse,
-    PaginationInput, PendingApprovalItem, RegisterUserInput, RegisterUserResponse,
-    SetWalletPolicyBindingInput, SignupPolicyResponse, SimulatePolicyDecisionInput,
-    SubmitAgentWalletRequestInput, SubmitAgentWalletRequestResponse, SubmitPolicyChangeInput,
-    SubmitPolicyChangeResponse, SubmitTxFinalityCallbackInput, SubmitTxHashCallbackInput,
-    SubmitX402PaymentRequestInput, SubmitX402PaymentResultInput, UpdatePolicyLifecycleInput,
-    X402PaymentFailureSource, X402PaymentResult,
+    AgentStatus, ApiError, ApiResult, BuildSignedEvmTransactionInput, BuildX402PaymentHeaderInput,
+    BuildX402PaymentHeaderResponse, ClaimAgentInviteInput, ClaimAgentInviteResponse,
+    ControllerCancelRequestInput, CreateAgentInput, CreateAgentInviteInput,
+    CreateAgentInviteResponse, CreateAgentResponse, CreatePolicyInput, CreatePolicyResponse,
+    CreateUserSignupInviteCodeInput, CreateUserSignupInviteCodeResponse, CreateWalletInput,
+    CreateWalletResponse, GetAgentResponse, GetInviteResponse, GetMyUserResponse,
+    GetRequestResponse, GetWalletResponse, InitArgs, ListInvitesResponse,
+    ListPendingApprovalsResponse, ListPoliciesResponse, ListPolicyChangeRequestsResponse,
+    ListPolicyVersionsResponse, ListUserSignupInviteCodesResponse, ListWalletRequestsResponse,
+    ListWalletsResponse, PaginationInput, PendingApprovalItem, RegisterUserInput,
+    RegisterUserResponse, SetWalletPolicyBindingInput, SignupPolicyResponse,
+    SimulatePolicyDecisionInput, SubmitAgentWalletRequestInput, SubmitAgentWalletRequestResponse,
+    SubmitPolicyChangeInput, SubmitPolicyChangeResponse, SubmitTxFinalityCallbackInput,
+    SubmitTxHashCallbackInput, SubmitX402PaymentRequestInput, SubmitX402PaymentResultInput,
+    UpdatePolicyLifecycleInput, X402PaymentFailureSource, X402PaymentResult,
 };
 use crate::api::pagination::{resolve_pagination, DEFAULT_PAGE_LIMIT};
 #[cfg(not(test))]
@@ -31,9 +34,10 @@ use crate::domain::agent::{
 use crate::domain::approval::ApprovalDecision;
 use crate::domain::audit::{AuditEvent, AuditEventType, ReasonCode};
 use crate::domain::execution::{
-    build_signed_payload_canonical_payload, extract_tx_context, hash_message_sha256, hex_encode,
-    is_valid_tx_hash, validate_preflight, GetSignedPayloadResponse, SignedPayload,
-    TxFinalityStatus,
+    build_eip1559_transaction, encode_eip1559_signing_payload, encode_signed_eip1559_raw_tx,
+    estimated_max_fee_cost, extract_tx_context, hash_message_sha256, hex_encode, is_valid_tx_hash,
+    keccak256_hash, parse_execution_envelope, tx_context_with_envelope, tx_hash_hex,
+    validate_preflight, BuildSignedEvmTransactionResponse, SignedEvmTransaction, TxFinalityStatus,
 };
 use crate::domain::policy::{
     evaluate_policy_specs, ChainType, PolicyChangeRequestRecord, PolicyChangeStatus,
@@ -112,8 +116,11 @@ fn submit_request_approval(
 }
 
 #[ic_cdk::update]
-async fn get_signed_payload(request_id: String) -> ApiResult<GetSignedPayloadResponse> {
-    get_signed_payload_internal(ic_cdk::api::msg_caller(), ic_cdk::api::time(), request_id).await
+async fn build_signed_evm_transaction(
+    input: BuildSignedEvmTransactionInput,
+) -> ApiResult<BuildSignedEvmTransactionResponse> {
+    build_signed_evm_transaction_internal(ic_cdk::api::msg_caller(), ic_cdk::api::time(), input)
+        .await
 }
 
 #[ic_cdk::update]
@@ -556,7 +563,7 @@ fn create_request_with_policy(
         status: RequestStatus::Created,
         policy_decision: policy_decision.clone(),
         policy_explain: policy_explain.clone(),
-        signed_payload: None,
+        signed_tx: None,
         tx_hash: None,
         terminal_block_number: None,
         terminal_reason: None,
@@ -911,8 +918,8 @@ pub(crate) async fn build_x402_payment_header_internal(
         build_payment_canonical_payload(&input.request_id, &selected_route, &input.nonce);
     let message_hash = hash_message_sha256(&canonical_payload);
     let wallet_id = resolve_wallet_signing_wallet_id_for_request(&request, &input.request_id)?;
-    let signature_hex = sign_message_hash_for_wallet(&wallet_id, &message_hash).await?;
-    let payment_header = build_payment_header(signature_hex.trim_start_matches("0x"));
+    let signature = sign_message_hash_for_wallet(&wallet_id, &message_hash).await?;
+    let payment_header = build_payment_header(&hex_encode(&signature));
     validate_x402_field_size(
         "payment_header",
         &payment_header,
@@ -1216,56 +1223,94 @@ pub(crate) fn controller_cancel_request_internal(
     Ok(status)
 }
 
-pub(crate) async fn get_signed_payload_internal(
+pub(crate) async fn build_signed_evm_transaction_internal(
     caller: Principal,
     timestamp_ns: u64,
-    request_id: String,
-) -> ApiResult<GetSignedPayloadResponse> {
+    input: BuildSignedEvmTransactionInput,
+) -> ApiResult<BuildSignedEvmTransactionResponse> {
     let runtime_config = store::runtime_config();
     validate_field_size(
         "request_id",
-        &request_id,
+        &input.request_id,
         runtime_config.max_client_provided_id_bytes as usize,
     )?;
-    let Some(request) = store::get_request(&request_id) else {
+    validate_field_size(
+        "nonce",
+        &input.nonce,
+        runtime_config.max_client_provided_id_bytes as usize,
+    )?;
+    validate_field_size(
+        "gas_limit",
+        &input.gas_limit,
+        runtime_config.max_client_provided_id_bytes as usize,
+    )?;
+    validate_field_size(
+        "max_fee_per_gas",
+        &input.max_fee_per_gas,
+        runtime_config.max_client_provided_id_bytes as usize,
+    )?;
+    validate_field_size(
+        "max_priority_fee_per_gas",
+        &input.max_priority_fee_per_gas,
+        runtime_config.max_client_provided_id_bytes as usize,
+    )?;
+    let Some(request) = store::get_request(&input.request_id) else {
         return Err(ApiError::new(
             ReasonCode::REQUEST_NOT_FOUND,
-            format!("request {request_id} not found"),
+            format!("request {} not found", input.request_id),
         ));
     };
 
     ensure_request_actor_with_audit(
         caller,
         &request,
-        &request_id,
+        &input.request_id,
         ReasonCode::UNAUTHORIZED_SIGNER,
-        "caller is not authorized to get signed payload",
+        "caller is not authorized to build signed evm transaction",
         timestamp_ns,
     )?;
 
     ensure_active_agent_with_audit(
         request.agent_principal,
         caller,
-        &request_id,
+        &input.request_id,
         &request.status,
         timestamp_ns,
     )?;
 
+    if request.x402_payment.is_some() {
+        let reason_code =
+            ReasonCode::invalid_transition(&request.status, &RequestStatus::Processing);
+        store::append_audit_event(AuditEvent {
+            request_id: input.request_id.clone(),
+            event_type: AuditEventType::TransitionRejected,
+            from_status: Some(request.status.clone()),
+            to_status: Some(request.status.clone()),
+            reason_code: reason_code.clone(),
+            actor: caller,
+            timestamp_ns,
+        });
+        return Err(ApiError::new(
+            reason_code,
+            "x402 requests must use x402 payment header flow",
+        ));
+    }
+
     if request.status == RequestStatus::Processing {
-        let Some(signed_payload) = request.signed_payload.clone() else {
+        let Some(signed_tx) = request.signed_tx.clone() else {
             return Err(ApiError::new(
                 ReasonCode::invalid_transition(
                     &RequestStatus::Processing,
                     &RequestStatus::Processing,
                 ),
-                "signed payload missing for processing request",
+                "signed transaction missing for processing request",
             ));
         };
 
-        return Ok(GetSignedPayloadResponse {
-            request_id,
+        return Ok(BuildSignedEvmTransactionResponse {
+            request_id: input.request_id,
             status: RequestStatus::Processing,
-            signed_payload,
+            signed_tx,
         });
     }
 
@@ -1284,7 +1329,7 @@ pub(crate) async fn get_signed_payload_internal(
         false,
     ) {
         store::append_audit_event(AuditEvent {
-            request_id: request_id.clone(),
+            request_id: input.request_id.clone(),
             event_type: AuditEventType::TransitionRejected,
             from_status: Some(request.status.clone()),
             to_status: Some(request.status.clone()),
@@ -1295,9 +1340,18 @@ pub(crate) async fn get_signed_payload_internal(
         return Err(error);
     }
 
+    let envelope = parse_execution_envelope(
+        &input.nonce,
+        &input.gas_limit,
+        &input.max_fee_per_gas,
+        &input.max_priority_fee_per_gas,
+    )
+    .map_err(|error| ApiError::new(error.reason_code, error.message))?;
+    enforce_execution_envelope_caps(&envelope, &runtime_config)?;
+
     if let Err(error) = validate_preflight(&request.intent) {
         let _ = transition_request(
-            &request_id,
+            &input.request_id,
             RequestStatus::Failed,
             caller,
             timestamp_ns,
@@ -1306,34 +1360,202 @@ pub(crate) async fn get_signed_payload_internal(
         return Err(ApiError::new(error.reason_code, error.message));
     }
 
-    let canonical_payload = build_signed_payload_canonical_payload(&request);
-    let message_hash = hash_message_sha256(&canonical_payload);
-    let wallet_id = resolve_wallet_signing_wallet_id_for_request(&request, &request_id)?;
-    let signature_hex = sign_message_hash_for_wallet(&wallet_id, &message_hash).await?;
-    let signed_payload = SignedPayload {
-        canonical_payload,
-        signature_hex,
+    let tx_context = tx_context_with_envelope(
+        extract_tx_context(&request.intent)
+            .map_err(|error| ApiError::new(error.reason_code, error.message))?,
+        &envelope,
+    )
+    .map_err(|error| ApiError::new(error.reason_code, error.message))?;
+    let execution_policy = evaluate_request_execution_policy(&request, &tx_context)?;
+    if execution_policy.decision == PolicyDecision::Deny {
+        store::append_audit_event(AuditEvent {
+            request_id: input.request_id.clone(),
+            event_type: AuditEventType::TransitionRejected,
+            from_status: Some(request.status.clone()),
+            to_status: Some(request.status.clone()),
+            reason_code: execution_policy.reason_code.clone(),
+            actor: caller,
+            timestamp_ns,
+        });
+        return Err(ApiError::new(
+            execution_policy.reason_code,
+            "execution denied by policy",
+        ));
+    }
+
+    let tx = build_eip1559_transaction(&request.intent, &envelope)
+        .map_err(|error| ApiError::new(error.reason_code, error.message))?;
+    let signing_payload = encode_eip1559_signing_payload(&tx);
+    let signing_hash = keccak256_hash(&signing_payload);
+    let wallet_id = resolve_wallet_signing_wallet_id_for_request(&request, &input.request_id)?;
+    let signature = sign_message_hash_for_wallet(&wallet_id, &signing_hash).await?;
+    let wallet = store::get_wallet(&request.wallet_id).ok_or_else(|| {
+        ApiError::new(
+            ReasonCode::WALLET_NOT_FOUND,
+            format!("wallet {} not found", request.wallet_id),
+        )
+    })?;
+    let (y_parity, r, s) =
+        recover_signature_components(&signing_payload, &signature, &wallet.evm_address)?;
+    let raw_tx_bytes = encode_signed_eip1559_raw_tx(&tx, y_parity, &r, &s);
+    let signed_tx = SignedEvmTransaction {
+        raw_tx_hex: format!("0x{}", hex_encode(&raw_tx_bytes)),
+        tx_hash: tx_hash_hex(&raw_tx_bytes),
+        from: wallet.evm_address,
+        chain_id: tx.chain_id,
+        nonce: tx.nonce.to_string(),
+        gas_limit: tx.gas_limit.to_string(),
+        max_fee_per_gas: tx.max_fee_per_gas.to_string(),
+        max_priority_fee_per_gas: tx.max_priority_fee_per_gas.to_string(),
     };
-    let (status, signed_payload) = persist_signed_payload_if_still_approved(
-        &request_id,
+    let (status, signed_tx) = persist_signed_evm_transaction_if_still_approved(
+        &input.request_id,
         caller,
         timestamp_ns,
-        signed_payload,
+        signed_tx,
     )?;
 
-    Ok(GetSignedPayloadResponse {
-        request_id,
+    Ok(BuildSignedEvmTransactionResponse {
+        request_id: input.request_id,
         status,
-        signed_payload,
+        signed_tx,
     })
 }
 
-fn persist_signed_payload_if_still_approved(
+fn enforce_execution_envelope_caps(
+    envelope: &crate::domain::execution::EvmExecutionEnvelope,
+    runtime_config: &RuntimeConfig,
+) -> ApiResult<()> {
+    if envelope.gas_limit > runtime_config.max_gas_limit {
+        return Err(ApiError::new(
+            ReasonCode::EXECUTION_FEE_CAP_EXCEEDED,
+            "gas_limit exceeds configured maximum",
+        ));
+    }
+    if envelope.max_fee_per_gas > runtime_config.max_max_fee_per_gas {
+        return Err(ApiError::new(
+            ReasonCode::EXECUTION_FEE_CAP_EXCEEDED,
+            "max_fee_per_gas exceeds configured maximum",
+        ));
+    }
+    if envelope.max_priority_fee_per_gas > runtime_config.max_max_priority_fee_per_gas {
+        return Err(ApiError::new(
+            ReasonCode::EXECUTION_FEE_CAP_EXCEEDED,
+            "max_priority_fee_per_gas exceeds configured maximum",
+        ));
+    }
+    let estimated_cost = estimated_max_fee_cost(envelope)
+        .map_err(|error| ApiError::new(error.reason_code, error.message))?;
+    if estimated_cost > runtime_config.max_estimated_fee_cost {
+        return Err(ApiError::new(
+            ReasonCode::EXECUTION_FEE_CAP_EXCEEDED,
+            "estimated max fee cost exceeds configured maximum",
+        ));
+    }
+
+    Ok(())
+}
+
+fn evaluate_request_execution_policy(
+    request: &AgentWalletRequest,
+    tx_context: &crate::domain::execution::TxContext,
+) -> ApiResult<PolicyExplain> {
+    let Some(binding) = store::get_wallet_policy_binding(&request.wallet_id) else {
+        return Ok(default_owner_approval_policy_explain());
+    };
+
+    if binding.policy_ids.is_empty() {
+        return Ok(default_owner_approval_policy_explain());
+    }
+
+    let loaded_specs = store::load_active_policy_specs(&binding.policy_ids, ChainType::Evm)
+        .map_err(map_policy_load_error)?;
+    let specs = loaded_specs
+        .iter()
+        .map(|(policy_id, spec)| (policy_id.clone(), spec))
+        .collect::<Vec<_>>();
+    Ok(evaluate_policy_specs(
+        &request.intent.method,
+        &specs,
+        &PolicyEvalContext {
+            tx: tx_context,
+            x402: None,
+        },
+    ))
+}
+
+fn recover_signature_components(
+    signing_payload: &[u8],
+    signature_bytes: &[u8],
+    expected_from: &str,
+) -> ApiResult<(u8, [u8; 32], [u8; 32])> {
+    #[cfg(test)]
+    {
+        let _ = signing_payload;
+        let _ = expected_from;
+        let signature = Signature::try_from(signature_bytes).map_err(|_| {
+            ApiError::new(
+                ReasonCode::EXECUTION_SIGNING_FAILED,
+                "signature must be 64-byte secp256k1 r||s",
+            )
+        })?;
+        let normalized = signature.normalize_s().unwrap_or(signature);
+        let normalized_bytes = normalized.to_bytes();
+        let mut r = [0u8; 32];
+        let mut s = [0u8; 32];
+        r.copy_from_slice(&normalized_bytes[..32]);
+        s.copy_from_slice(&normalized_bytes[32..]);
+        Ok((0, r, s))
+    }
+
+    #[cfg(not(test))]
+    {
+        let signature = Signature::try_from(signature_bytes).map_err(|_| {
+            ApiError::new(
+                ReasonCode::EXECUTION_SIGNING_FAILED,
+                "signature must be 64-byte secp256k1 r||s",
+            )
+        })?;
+        let normalized = signature.normalize_s().unwrap_or(signature);
+        let normalized_bytes = normalized.to_bytes();
+
+        for parity in [0u8, 1u8] {
+            let Some(recovery_id) = RecoveryId::from_byte(parity) else {
+                continue;
+            };
+            let digest = Keccak256::new_with_prefix(signing_payload);
+            let Ok(verifying_key) =
+                VerifyingKey::recover_from_digest(digest, &normalized, recovery_id)
+            else {
+                continue;
+            };
+            let encoded = verifying_key.to_encoded_point(false);
+            let recovered =
+                ethereum_address_from_uncompressed_pubkey(encoded.as_bytes()).map_err(|error| {
+                    ApiError::new(ReasonCode::EXECUTION_SIGNING_FAILED, error.message)
+                })?;
+            if recovered == expected_from {
+                let mut r = [0u8; 32];
+                let mut s = [0u8; 32];
+                r.copy_from_slice(&normalized_bytes[..32]);
+                s.copy_from_slice(&normalized_bytes[32..]);
+                return Ok((parity, r, s));
+            }
+        }
+
+        Err(ApiError::new(
+            ReasonCode::EXECUTION_SIGNING_FAILED,
+            "failed to recover y_parity for signature",
+        ))
+    }
+}
+
+fn persist_signed_evm_transaction_if_still_approved(
     request_id: &str,
     caller: Principal,
     timestamp_ns: u64,
-    signed_payload: SignedPayload,
-) -> ApiResult<(RequestStatus, SignedPayload)> {
+    signed_tx: SignedEvmTransaction,
+) -> ApiResult<(RequestStatus, SignedEvmTransaction)> {
     let Some(mut latest_request) = store::get_request(request_id) else {
         return Err(ApiError::new(
             ReasonCode::REQUEST_NOT_FOUND,
@@ -1342,13 +1564,13 @@ fn persist_signed_payload_if_still_approved(
     };
 
     if latest_request.status == RequestStatus::Processing {
-        if let Some(existing_payload) = latest_request.signed_payload.clone() {
-            return Ok((RequestStatus::Processing, existing_payload));
+        if let Some(existing_tx) = latest_request.signed_tx.clone() {
+            return Ok((RequestStatus::Processing, existing_tx));
         }
 
         return Err(ApiError::new(
             ReasonCode::invalid_transition(&RequestStatus::Processing, &RequestStatus::Processing),
-            "signed payload missing for processing request",
+            "signed transaction missing for processing request",
         ));
     }
 
@@ -1359,7 +1581,7 @@ fn persist_signed_payload_if_still_approved(
         ));
     }
 
-    latest_request.signed_payload = Some(signed_payload.clone());
+    latest_request.signed_tx = Some(signed_tx.clone());
     latest_request.updated_at_ns = timestamp_ns;
     store::update_request(latest_request);
 
@@ -1368,10 +1590,10 @@ fn persist_signed_payload_if_still_approved(
         RequestStatus::Processing,
         caller,
         timestamp_ns,
-        ReasonCode::SIGNED_PAYLOAD_ISSUED.to_string(),
+        ReasonCode::SIGNED_EVM_TRANSACTION_BUILT.to_string(),
     )?;
 
-    Ok((status, signed_payload))
+    Ok((status, signed_tx))
 }
 
 fn persist_x402_header_if_still_approved(
@@ -2438,7 +2660,7 @@ async fn derive_wallet_evm_address(wallet_id: &str) -> ApiResult<String> {
             .map(|component| hex_encode(component))
             .collect::<Vec<_>>()
             .join(":");
-        let digest = hash_message_sha256(&material);
+        let digest = keccak256_hash(material.as_bytes());
         Ok(format!("0x{}", hex_encode(&digest[12..])))
     }
 }
@@ -2446,13 +2668,13 @@ async fn derive_wallet_evm_address(wallet_id: &str) -> ApiResult<String> {
 async fn sign_message_hash_for_wallet(
     wallet_id: &str,
     message_hash: &[u8; 32],
-) -> ApiResult<String> {
+) -> ApiResult<Vec<u8>> {
     #[cfg(not(test))]
     {
         let derivation_path = wallet_derivation_path(wallet_id);
         let runtime_config = store::runtime_config();
         let signature = sign_with_ecdsa(&runtime_config, derivation_path, message_hash).await?;
-        Ok(format!("0x{}", hex_encode(&signature)))
+        Ok(signature)
     }
 
     #[cfg(test)]
@@ -2461,7 +2683,7 @@ async fn sign_message_hash_for_wallet(
         signature[..32].copy_from_slice(message_hash);
         signature[32..].copy_from_slice(message_hash);
         let _ = wallet_id;
-        Ok(format!("0x{}", hex_encode(&signature)))
+        Ok(signature.to_vec())
     }
 }
 
@@ -3691,18 +3913,19 @@ mod tests {
         create_user_signup_invite_code_internal, create_wallet_internal,
         ensure_request_actor_with_audit, ethereum_address_from_sec1_pubkey,
         ethereum_address_from_uncompressed_pubkey, get_signup_policy_internal,
-        list_my_wallets_internal, map_policy_load_error, persist_signed_payload_if_still_approved,
-        persist_x402_header_if_still_approved, register_user_internal,
-        set_wallet_policy_binding_internal, submit_agent_wallet_request_internal,
-        wallet_derivation_path, AgentStatus, ClaimAgentInviteInput, ControllerCancelRequestInput,
-        CreateAgentInput, CreateAgentInviteInput, CreatePolicyInput,
-        CreateUserSignupInviteCodeInput, CreateWalletInput, InitArgs, RegisterUserInput,
-        SetWalletPolicyBindingInput, SignupInviteStatus, SubmitAgentWalletRequestInput,
+        list_my_wallets_internal, map_policy_load_error,
+        persist_signed_evm_transaction_if_still_approved, persist_x402_header_if_still_approved,
+        register_user_internal, set_wallet_policy_binding_internal,
+        submit_agent_wallet_request_internal, wallet_derivation_path, AgentStatus,
+        ClaimAgentInviteInput, ControllerCancelRequestInput, CreateAgentInput,
+        CreateAgentInviteInput, CreatePolicyInput, CreateUserSignupInviteCodeInput,
+        CreateWalletInput, InitArgs, RegisterUserInput, SetWalletPolicyBindingInput,
+        SignupInviteStatus, SubmitAgentWalletRequestInput,
     };
     use crate::config::{RuntimeConfig, RuntimeConfigInput};
     use crate::domain::agent::AgentWallet;
     use crate::domain::audit::{AuditEventType, ReasonCode};
-    use crate::domain::execution::SignedPayload;
+    use crate::domain::execution::SignedEvmTransaction;
     use crate::domain::policy::{ChainType, PolicyDecision, PolicyExplain, PolicySpec};
     use crate::domain::request::{
         AgentWalletRequest, EvmIntent, RequestIntent, RequestStatus, X402PaymentContext,
@@ -3740,7 +3963,7 @@ mod tests {
                 reason_code: "policy_allow::matched".to_string(),
                 evaluated_policies: vec!["pol-1".to_string()],
             },
-            signed_payload: None,
+            signed_tx: None,
             tx_hash: None,
             terminal_block_number: None,
             terminal_reason: None,
@@ -3884,7 +4107,7 @@ mod tests {
     }
 
     #[test]
-    fn stale_signed_payload_write_is_rejected_after_terminalization() {
+    fn stale_signed_transaction_write_is_rejected_after_terminalization() {
         store::reset_for_tests(vec![]);
         let controller = principal(42);
         let agent = principal(7);
@@ -3902,13 +4125,20 @@ mod tests {
         )
         .expect("controller cancellation should pass");
 
-        let result = persist_signed_payload_if_still_approved(
+        let result = persist_signed_evm_transaction_if_still_approved(
             request_id,
             agent,
             3,
-            SignedPayload {
-                canonical_payload: "payload".to_string(),
-                signature_hex: "0xabc".to_string(),
+            SignedEvmTransaction {
+                raw_tx_hex: "0x02".to_string(),
+                tx_hash: "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                    .to_string(),
+                from: "0x1111111111111111111111111111111111111111".to_string(),
+                chain_id: 8453,
+                nonce: "1".to_string(),
+                gas_limit: "21000".to_string(),
+                max_fee_per_gas: "1".to_string(),
+                max_priority_fee_per_gas: "1".to_string(),
             },
         );
 
@@ -3919,7 +4149,7 @@ mod tests {
         );
         let updated = store::get_request(request_id).expect("request should exist");
         assert_eq!(updated.status, RequestStatus::Cancelled);
-        assert!(updated.signed_payload.is_none());
+        assert!(updated.signed_tx.is_none());
     }
 
     #[test]

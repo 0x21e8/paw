@@ -43,7 +43,6 @@ use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 
 const PAYER_ADDRESS: &str = "0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266";
-const FACILITATOR_ADDRESS: &str = "0x70997970c51812dc3a010c7d01b50e0d17dc79c8";
 const RECIPIENT_ADDRESS: &str = "0x1111111111111111111111111111111111111111";
 const TOKEN_NAME: &str = "USD Coin";
 const TOKEN_VERSION: &str = "2";
@@ -51,8 +50,7 @@ const LOCAL_NETWORK: &str = "eip155:31337";
 const FACILITATOR_SCHEME: &str = "exact";
 const PAYMENT_AMOUNT: u128 = 100;
 const INITIAL_TOKEN_SUPPLY: u128 = 1_000_000_000_000;
-const VALID_BEFORE: u64 = 9_999_999_999;
-const TRANSFER_WITH_AUTH_SELECTOR: &str = "cf092995";
+const ERC20_TRANSFER_SELECTOR: &str = "a9059cbb";
 const BALANCE_OF_SELECTOR: &str = "70a08231";
 static LOCAL_SIGNING_SHORTCUT_CALLS: AtomicUsize = AtomicUsize::new(0);
 
@@ -126,45 +124,17 @@ struct PaymentRequired {
     accepts: Vec<PaymentRequirement>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct AuthorizationPayload {
-    from: String,
-    to: String,
-    value: String,
-    valid_after: u64,
-    valid_before: u64,
-    nonce: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Eip3009Payload {
-    signature: String,
-    authorization: AuthorizationPayload,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PaymentPayload {
-    x402_version: u8,
-    accepted: PaymentRequirement,
-    payload: Eip3009Payload,
-    resource: Option<ResourceInfo>,
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct FacilitatorRequest {
     x402_version: u8,
-    payment_payload: PaymentPayload,
+    payment_header: String,
     payment_requirements: PaymentRequirement,
 }
 
 #[derive(Clone)]
 struct FacilitatorState {
     rpc_url: String,
-    token_address: String,
     from_address: String,
 }
 
@@ -472,8 +442,7 @@ fn run_x402_scenario(require_approval: bool, seed: u16) {
         ports.facilitator,
         FacilitatorState {
             rpc_url: rpc_url.clone(),
-            token_address: token_address.clone(),
-            from_address: FACILITATOR_ADDRESS.to_string(),
+            from_address: PAYER_ADDRESS.to_string(),
         },
     ));
 
@@ -582,15 +551,10 @@ fn run_x402_scenario(require_approval: bool, seed: u16) {
         .expect("balance query before settlement should pass");
 
     reset_local_signing_shortcut_calls();
-    let nonce = format!("0x{:064x}", seed as u64 + 7);
     let (paid, retry_payment_header) = runtime
         .block_on(paid_retry_with_signed_header(
             &client,
-            &rpc_url,
             &paid_url,
-            &requirement,
-            &resource,
-            &nonce,
             &built_header.payment_header,
         ))
         .expect("paid retry should execute");
@@ -693,102 +657,21 @@ fn run_x402_scenario(require_approval: bool, seed: u16) {
 
 async fn paid_retry_with_signed_header(
     client: &reqwest::Client,
-    rpc_url: &str,
     url: &str,
-    requirement: &PaymentRequirement,
-    resource: &ResourceInfo,
-    nonce: &str,
     canister_payment_header: &str,
 ) -> Result<(reqwest::Response, String), String> {
     if canister_payment_header.is_empty() {
         return Err("canister payment header must be provided".to_string());
     }
 
-    let payload = sign_payment_payload(rpc_url, requirement, resource, nonce).await?;
-    let payload_bytes = serde_json::to_vec(&payload).map_err(|err| err.to_string())?;
-    let payment_signature = BASE64_STANDARD.encode(payload_bytes);
-
     let response = client
         .get(url)
-        .header("Payment-Signature", payment_signature.clone())
+        .header("Payment-Signature", canister_payment_header)
         .send()
         .await
         .map_err(|err| err.to_string())?;
 
-    Ok((response, payment_signature))
-}
-
-async fn sign_payment_payload(
-    rpc_url: &str,
-    requirement: &PaymentRequirement,
-    resource: &ResourceInfo,
-    nonce: &str,
-) -> Result<PaymentPayload, String> {
-    LOCAL_SIGNING_SHORTCUT_CALLS.fetch_add(1, Ordering::SeqCst);
-
-    let authorization = AuthorizationPayload {
-        from: PAYER_ADDRESS.to_string(),
-        to: requirement.pay_to.clone(),
-        value: requirement.amount.clone(),
-        valid_after: 0,
-        valid_before: VALID_BEFORE,
-        nonce: nonce.to_string(),
-    };
-
-    let typed_data = json!({
-        "types": {
-            "EIP712Domain": [
-                {"name": "name", "type": "string"},
-                {"name": "version", "type": "string"},
-                {"name": "chainId", "type": "uint256"},
-                {"name": "verifyingContract", "type": "address"}
-            ],
-            "TransferWithAuthorization": [
-                {"name": "from", "type": "address"},
-                {"name": "to", "type": "address"},
-                {"name": "value", "type": "uint256"},
-                {"name": "validAfter", "type": "uint256"},
-                {"name": "validBefore", "type": "uint256"},
-                {"name": "nonce", "type": "bytes32"}
-            ]
-        },
-        "primaryType": "TransferWithAuthorization",
-        "domain": {
-            "name": TOKEN_NAME,
-            "version": TOKEN_VERSION,
-            "chainId": 31337,
-            "verifyingContract": requirement.asset
-        },
-        "message": {
-            "from": authorization.from,
-            "to": authorization.to,
-            "value": authorization.value,
-            "validAfter": authorization.valid_after.to_string(),
-            "validBefore": authorization.valid_before.to_string(),
-            "nonce": authorization.nonce
-        }
-    });
-
-    let signature_value = json_rpc(
-        rpc_url,
-        "eth_signTypedData_v4",
-        json!([PAYER_ADDRESS, typed_data]),
-    )
-    .await?;
-    let signature = signature_value
-        .as_str()
-        .ok_or_else(|| "eth_signTypedData_v4 should return a signature string".to_string())?
-        .to_string();
-
-    Ok(PaymentPayload {
-        x402_version: 2,
-        accepted: requirement.clone(),
-        payload: Eip3009Payload {
-            signature,
-            authorization,
-        },
-        resource: Some(resource.clone()),
-    })
+    Ok((response, canister_payment_header.to_string()))
 }
 
 async fn spawn_facilitator_server(port: u16, state: FacilitatorState) -> SpawnedServer {
@@ -857,16 +740,20 @@ async fn facilitator_service(
                 .unwrap_or_else(|_| Bytes::new());
             let parsed = serde_json::from_slice::<FacilitatorRequest>(&body);
             match parsed {
-                Ok(payload)
-                    if payload.payment_payload.accepted == payload.payment_requirements
-                        && payload.x402_version == 2 =>
-                {
+                Ok(payload) if payload.x402_version == 2 => {
+                    if parse_x402_payment_header_signature(&payload.payment_header).is_err() {
+                        return Ok(json_response(
+                            StatusCode::BAD_REQUEST,
+                            json!({"isValid": false, "invalidReason": "invalid_payment_header"}),
+                        ));
+                    }
+
                     let call_result =
-                        simulate_transfer_call(&state, &payload.payment_payload).await;
+                        simulate_transfer_call(&state, &payload.payment_requirements).await;
                     match call_result {
                         Ok(()) => json_response(
                             StatusCode::OK,
-                            json!({"isValid": true, "payer": payload.payment_payload.payload.authorization.from}),
+                            json!({"isValid": true, "payer": state.from_address}),
                         ),
                         Err(reason) => json_response(
                             StatusCode::BAD_REQUEST,
@@ -889,18 +776,22 @@ async fn facilitator_service(
                 .unwrap_or_else(|_| Bytes::new());
             let parsed = serde_json::from_slice::<FacilitatorRequest>(&body);
             match parsed {
-                Ok(payload)
-                    if payload.payment_payload.accepted == payload.payment_requirements
-                        && payload.x402_version == 2 =>
-                {
-                    match settle_transfer_call(&state, &payload.payment_payload).await {
+                Ok(payload) if payload.x402_version == 2 => {
+                    if parse_x402_payment_header_signature(&payload.payment_header).is_err() {
+                        return Ok(json_response(
+                            StatusCode::BAD_REQUEST,
+                            json!({"success": false, "error": "invalid_payment_header"}),
+                        ));
+                    }
+
+                    match settle_transfer_call(&state, &payload.payment_requirements).await {
                         Ok(tx_hash) => json_response(
                             StatusCode::OK,
                             json!({
                                 "success": true,
-                                "payer": payload.payment_payload.payload.authorization.from,
+                                "payer": state.from_address,
                                 "transaction": tx_hash,
-                                "network": payload.payment_payload.accepted.network,
+                                "network": payload.payment_requirements.network,
                             }),
                         ),
                         Err(reason) => json_response(
@@ -923,10 +814,9 @@ async fn facilitator_service(
 
 async fn simulate_transfer_call(
     state: &FacilitatorState,
-    payload: &PaymentPayload,
+    requirement: &PaymentRequirement,
 ) -> Result<(), String> {
-    let data =
-        encode_transfer_with_auth_call(&payload.payload.authorization, &payload.payload.signature)?;
+    let data = encode_transfer_call(&requirement.pay_to, &requirement.amount)?;
 
     let _ = json_rpc(
         &state.rpc_url,
@@ -934,7 +824,7 @@ async fn simulate_transfer_call(
         json!([
             {
                 "from": state.from_address,
-                "to": state.token_address,
+                "to": requirement.asset,
                 "data": data
             },
             "latest"
@@ -947,10 +837,9 @@ async fn simulate_transfer_call(
 
 async fn settle_transfer_call(
     state: &FacilitatorState,
-    payload: &PaymentPayload,
+    requirement: &PaymentRequirement,
 ) -> Result<String, String> {
-    let data =
-        encode_transfer_with_auth_call(&payload.payload.authorization, &payload.payload.signature)?;
+    let data = encode_transfer_call(&requirement.pay_to, &requirement.amount)?;
 
     let tx_hash_value = json_rpc(
         &state.rpc_url,
@@ -958,7 +847,7 @@ async fn settle_transfer_call(
         json!([
             {
                 "from": state.from_address,
-                "to": state.token_address,
+                "to": requirement.asset,
                 "gas": "0x0f4240",
                 "data": data
             }
@@ -1050,22 +939,9 @@ async fn api_service(
                     response
                 }
                 Some(signature_header) => {
-                    let parsed = BASE64_STANDARD
-                        .decode(signature_header)
-                        .ok()
-                        .and_then(|bytes| serde_json::from_slice::<PaymentPayload>(&bytes).ok());
-
-                    let Some(payment_payload) = parsed else {
-                        let mut response = Response::new(Full::new(Bytes::from(
-                            "invalid payment signature payload".to_string(),
-                        )));
-                        *response.status_mut() = StatusCode::BAD_REQUEST;
-                        return Ok(response);
-                    };
-
                     let verify_request = FacilitatorRequest {
                         x402_version: 2,
-                        payment_payload: payment_payload.clone(),
+                        payment_header: signature_header,
                         payment_requirements: state.requirement.clone(),
                     };
 
@@ -1161,6 +1037,21 @@ fn decode_base64_json(value: &str) -> String {
         .decode(value)
         .expect("payment-required should be valid base64");
     String::from_utf8(decoded).expect("payment-required should be utf8 json")
+}
+
+fn parse_x402_payment_header_signature(payment_header: &str) -> Result<&str, String> {
+    let signature_hex = payment_header
+        .strip_prefix("PAYMENT-SIGNATURE: x402v2:")
+        .ok_or_else(|| "payment header must start with PAYMENT-SIGNATURE: x402v2:".to_string())?;
+
+    if signature_hex.is_empty() {
+        return Err("payment header signature must not be empty".to_string());
+    }
+    if !signature_hex.chars().all(|ch| ch.is_ascii_hexdigit()) {
+        return Err("payment header signature must be hex".to_string());
+    }
+
+    Ok(signature_hex)
 }
 
 fn x402_allow_spec(
@@ -1400,52 +1291,13 @@ fn encode_constructor_args(
     ))
 }
 
-fn encode_transfer_with_auth_call(
-    authorization: &AuthorizationPayload,
-    signature: &str,
-) -> Result<String, String> {
-    let from = encode_address_word(&authorization.from)?;
-    let to = encode_address_word(&authorization.to)?;
-    let value = encode_decimal_word(&authorization.value)?;
-    let valid_after = encode_u128_word(authorization.valid_after as u128);
-    let valid_before = encode_u128_word(authorization.valid_before as u128);
-    let nonce = encode_bytes32_word(&authorization.nonce)?;
-
-    let signature_bytes = hex::decode(strip_0x(signature)).map_err(|err| err.to_string())?;
-    let signature_len_word = encode_u128_word(signature_bytes.len() as u128);
-    let signature_data = encode_bytes_as_words(&signature_bytes);
-
-    // Static args are 7 words. The 7th is offset to dynamic bytes payload.
-    let bytes_offset = encode_u128_word(7 * 32);
-
+fn encode_transfer_call(to: &str, amount: &str) -> Result<String, String> {
     Ok(format!(
-        "0x{}{}{}{}{}{}{}{}{}{}",
-        TRANSFER_WITH_AUTH_SELECTOR,
-        from,
-        to,
-        value,
-        valid_after,
-        valid_before,
-        nonce,
-        bytes_offset,
-        signature_len_word,
-        signature_data
+        "0x{}{}{}",
+        ERC20_TRANSFER_SELECTOR,
+        encode_address_word(to)?,
+        encode_decimal_word(amount)?
     ))
-}
-
-fn encode_bytes_as_words(bytes: &[u8]) -> String {
-    if bytes.is_empty() {
-        return String::new();
-    }
-
-    let mut output = String::new();
-    for chunk in bytes.chunks(32) {
-        output.push_str(&hex::encode(chunk));
-        if chunk.len() < 32 {
-            output.push_str(&"0".repeat((32 - chunk.len()) * 2));
-        }
-    }
-    output
 }
 
 fn encode_address_word(value: &str) -> Result<String, String> {
@@ -1454,14 +1306,6 @@ fn encode_address_word(value: &str) -> Result<String, String> {
         return Err(format!("invalid address length for {value}"));
     }
     Ok(format!("{:0>64}", raw.to_ascii_lowercase()))
-}
-
-fn encode_bytes32_word(value: &str) -> Result<String, String> {
-    let raw = strip_0x(value);
-    if raw.len() != 64 {
-        return Err(format!("invalid bytes32 length for {value}"));
-    }
-    Ok(raw.to_ascii_lowercase())
 }
 
 fn encode_decimal_word(value: &str) -> Result<String, String> {

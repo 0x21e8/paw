@@ -62,7 +62,13 @@ Current real-http e2e still includes a local signing shortcut:
   - Validation:
     - `cargo test --test e2e_x402_real_http -- --ignored --nocapture --test-threads 1` fails before implementation.
 
-- [ ] `TM-X402-03` Refactor e2e Retry Path to Canister Artifact Only
+- [x] `TM-X402-03` Refactor e2e Retry Path to Canister Artifact Only
+  - Status:
+    - Started: `2026-02-17T09:34:10Z`
+    - Completed: `2026-02-17T09:38:55Z`
+  - Note:
+    - Replaced paid retry to submit canister `payment_header` directly and removed local typed-data signing helper path from `tests/e2e_x402_real_http.rs`.
+    - Updated local API/facilitator mock contract in the same test to consume canister header semantics and execute Anvil settlement via ERC-20 transfer without local `eth_signTypedData_v4` fallback.
   - Context:
     - Retry helper currently builds base64 payload from local typed-data signing.
   - Deliverables:
@@ -70,8 +76,9 @@ Current real-http e2e still includes a local signing shortcut:
     - Remove local typed-data signing and related helper functions from this test.
   - Files:
     - `tests/e2e_x402_real_http.rs`
+    - `tasks.md`
   - Validation:
-    - Ignored test file compiles and flows through canister header build before retry.
+    - `cargo test --test e2e_x402_real_http -- --ignored --nocapture --test-threads 1`
 
 - [ ] `TM-X402-04` Facilitator Verify/Settle Realism Upgrade
   - Context:

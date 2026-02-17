@@ -33,7 +33,7 @@ function hasAgentPrincipal(value: any): boolean {
 }
 
 export function DashboardPage() {
-  const { selectedWallet } = useWallet();
+  const { call, selectedWallet } = useWallet();
   const navigate = useNavigate();
   const alchemyApiKey =
     (import.meta.env.VITE_ALCHEMY_API_KEY as string | undefined)?.trim() ?? "";
@@ -52,6 +52,13 @@ export function DashboardPage() {
     chainName: networkLabel(alchemyNetwork),
     message: null,
   });
+  const [openApprovals, setOpenApprovals] = useState<{
+    status: "loading" | "ready" | "error";
+    total: number;
+  }>({
+    status: "loading",
+    total: 0,
+  });
   const copyResetTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -61,6 +68,33 @@ export function DashboardPage() {
       }
     };
   }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    const loadOpenApprovals = async () => {
+      setOpenApprovals((current) => ({ ...current, status: "loading" }));
+      try {
+        const response = await call<{ total: bigint }>("list_pending_approvals", [
+          { limit: [1n], offset: [] },
+        ]);
+        if (cancelled) return;
+        setOpenApprovals({
+          status: "ready",
+          total: Number(response.total ?? 0n),
+        });
+      } catch {
+        if (cancelled) return;
+        setOpenApprovals({
+          status: "error",
+          total: 0,
+        });
+      }
+    };
+    void loadOpenApprovals();
+    return () => {
+      cancelled = true;
+    };
+  }, [call, selectedWallet?.wallet_id]);
 
   useEffect(() => {
     const evmAddress = selectedWallet?.evm_address;
@@ -81,7 +115,7 @@ export function DashboardPage() {
         status: "missing-key",
         totalUsd: 0,
         chainName: fallbackChainName,
-        message: "Set VITE_ALCHEMY_API_KEY to load portfolio balances.",
+        message: "Balance data unavailable.",
       });
       return;
     }
@@ -134,8 +168,8 @@ export function DashboardPage() {
           chainName: fallbackChainName,
           message:
             error instanceof Error
-              ? error.message
-              : "Could not load portfolio balance.",
+              ? `Balance unavailable (${error.message}).`
+              : "Balance data unavailable.",
         });
       }
     };
@@ -169,6 +203,10 @@ export function DashboardPage() {
     if (!selectedWallet) return;
     const walletId = encodeURIComponent(selectedWallet.wallet_id);
     navigate(`/wallets?openInviteFor=${walletId}`);
+  };
+
+  const openApprovalsPage = () => {
+    navigate("/approvals");
   };
 
   return (
@@ -234,7 +272,17 @@ export function DashboardPage() {
                 )}
               </div>
             </div>
-            <span className="badge badge-info">{balance.chainName}</span>
+            <div style={{ display: "grid", gap: "var(--space-2)", justifyItems: "end" }}>
+              <span className="badge badge-info">{balance.chainName}</span>
+              <button className="btn btn-ghost btn-sm" onClick={openApprovalsPage}>
+                Open approvals:{" "}
+                {openApprovals.status === "ready"
+                  ? openApprovals.total
+                  : openApprovals.status === "error"
+                    ? "—"
+                    : "..."}
+              </button>
+            </div>
           </div>
 
           {selectedWallet ? (
@@ -286,8 +334,18 @@ export function DashboardPage() {
                 <div style={{ fontSize: "var(--text-xs)", color: "var(--text-tertiary)", marginBottom: "var(--space-2)" }}>
                   Address
                 </div>
-                <div style={{ display: "flex", alignItems: "center", gap: "var(--space-2)" }}>
-                  <code className="mono">{truncate(selectedWallet.evm_address, 8, 6)}</code>
+                <div style={{ display: "flex", alignItems: "center", gap: "var(--space-3)", flexWrap: "wrap" }}>
+                  <code
+                    className="mono"
+                    style={{
+                      fontFamily: "var(--font-mono)",
+                      fontSize: "var(--text-3xl)",
+                      lineHeight: 1.15,
+                      letterSpacing: "-0.02em",
+                    }}
+                  >
+                    {truncate(selectedWallet.evm_address, 8, 6)}
+                  </code>
                   <button
                     className="btn btn-ghost btn-icon btn-sm"
                     onClick={() => void handleCopyAddress()}
@@ -339,12 +397,10 @@ export function DashboardPage() {
                   fontSize: "var(--text-xs)",
                   color: "var(--text-tertiary)",
                   marginBottom: "var(--space-2)",
-                  textTransform: "uppercase",
-                  letterSpacing: "0.06em",
                   fontWeight: 500,
                 }}
               >
-                Agent State
+                Agent
               </div>
               {hasAgentPrincipal(selectedWallet.agent_principal) ? (
                 <div
@@ -364,9 +420,12 @@ export function DashboardPage() {
                   Agent connected
                 </div>
               ) : (
-                <button className="btn btn-primary btn-sm" onClick={openCreateInvitation}>
-                  Create Agent Invitation
-                </button>
+                <div style={{ display: "flex", alignItems: "center", gap: "var(--space-3)", flexWrap: "wrap" }}>
+                  <span className="badge badge-neutral">No active agent</span>
+                  <button className="btn btn-primary btn-sm" onClick={openCreateInvitation}>
+                    Create Agent Invitation
+                  </button>
+                </div>
               )}
             </div>
           )}

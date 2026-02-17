@@ -140,8 +140,12 @@ export function DashboardPage() {
               "Content-Type": "application/json",
             },
             body: JSON.stringify({
-              addresses: [evmAddress],
-              networks: [alchemyNetwork],
+              addresses: [
+                {
+                  address: evmAddress,
+                  networks: [alchemyNetwork],
+                },
+              ],
               withPrices: true,
             }),
             signal: abortController.signal,

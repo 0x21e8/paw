@@ -7,6 +7,7 @@ import { DashboardPage } from "./pages/DashboardPage";
 import { PoliciesPage } from "./pages/PoliciesPage";
 import { WalletsPage } from "./pages/WalletsPage";
 import { ApprovalsPage } from "./pages/ApprovalsPage";
+import { ApprovalDetailsPage } from "./pages/ApprovalDetailsPage";
 import { AuditPage } from "./pages/AuditPage";
 
 export function AuthGate() {
@@ -62,6 +63,7 @@ export function AuthGate() {
         <Route path="requests" element={<Navigate to="/approvals" replace />} />
         <Route path="policies" element={<PoliciesPage />} />
         <Route path="approvals" element={<ApprovalsPage />} />
+        <Route path="approvals/:requestId" element={<ApprovalDetailsPage />} />
         <Route path="audit" element={<AuditPage />} />
       </Route>
     </Routes>

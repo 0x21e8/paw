@@ -510,6 +510,47 @@ select.form-input {
   border-radius: var(--radius-sm);
 }
 
+/* ── Approval details ── */
+.approval-detail-grid {
+  display: grid;
+  gap: var(--space-4);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.details-disclosure {
+  border-top: 1px solid var(--border-subtle);
+}
+
+.details-disclosure > summary {
+  list-style: none;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-4) var(--space-6);
+  user-select: none;
+}
+
+.details-disclosure > summary::-webkit-details-marker {
+  display: none;
+}
+
+.details-disclosure > summary::after {
+  content: "▸";
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  transition: transform var(--duration-fast) var(--ease-out);
+}
+
+.details-disclosure[open] > summary::after {
+  transform: rotate(90deg);
+}
+
+.details-disclosure[open] > summary {
+  border-bottom: 1px solid var(--border-subtle);
+}
+
 /* ── Responsive ── */
 @media (max-width: 768px) {
   .app-shell {
@@ -524,5 +565,8 @@ select.form-input {
   .sidebar.open { left: 0; }
   .main-content {
     padding: var(--space-5) var(--space-4);
+  }
+  .approval-detail-grid {
+    grid-template-columns: 1fr;
   }
 }

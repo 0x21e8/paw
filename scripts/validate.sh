@@ -290,6 +290,11 @@ run_sdk_tests() {
   npm --prefix agent-wallet-sdk test
 }
 
+run_script_tests() {
+  log "running shell script regression tests"
+  bash scripts/tests/deploy-playground-env-id.test.sh
+}
+
 run_changed_scope_rust_tests() {
   mapped_test_files=()
   selector_args=()
@@ -329,6 +334,7 @@ run_fast_mode() {
   local rust_changed="false"
   local sdk_changed="false"
   local frontend_changed="false"
+  local scripts_changed="false"
   changed_files=()
   while IFS= read -r line; do
     if [[ -n "${line}" ]]; then
@@ -358,6 +364,11 @@ run_fast_mode() {
         frontend_changed="true"
         ;;
     esac
+    case "${file}" in
+      scripts/*.sh|scripts/tests/*)
+        scripts_changed="true"
+        ;;
+    esac
   done
 
   if [[ "${rust_changed}" == "true" ]]; then
@@ -373,8 +384,12 @@ run_fast_mode() {
     run_frontend_tests
   fi
 
-  if [[ "${rust_changed}" != "true" && "${sdk_changed}" != "true" && "${frontend_changed}" != "true" ]]; then
-    log "no rust/sdk/frontend scope changes detected; no additional fast checks required"
+  if [[ "${scripts_changed}" == "true" ]]; then
+    run_script_tests
+  fi
+
+  if [[ "${rust_changed}" != "true" && "${sdk_changed}" != "true" && "${frontend_changed}" != "true" && "${scripts_changed}" != "true" ]]; then
+    log "no rust/sdk/frontend/scripts scope changes detected; no additional fast checks required"
   fi
 }
 
@@ -423,6 +438,7 @@ run_full_mode() {
   run_sdk_tests
   run_frontend_tests
   run_frontend_build
+  run_script_tests
 
   if [[ "${run_ignored_e2e}" == "true" ]]; then
     start_shared_pocket_ic_server

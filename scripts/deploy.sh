@@ -230,18 +230,36 @@ run_dfx_playground() {
   )
 }
 
-ensure_playground_canister_id() {
-  local canister_name="$1"
+extract_canister_id() {
+  local raw_output="$1"
   local canister_id=""
 
-  if canister_id="$(run_dfx_playground dfx canister id "${canister_name}" --playground 2>/dev/null)"; then
-    printf '%s' "${canister_id}"
+  canister_id="$(printf '%s\n' "${raw_output}" | awk 'NF { line = $0 } END { print line }')"
+  if [[ -z "${canister_id}" ]]; then
+    echo "Failed to resolve canister ID: command returned empty output." >&2
+    exit 1
+  fi
+  if [[ "${canister_id}" =~ [[:space:]] ]]; then
+    echo "Invalid canister ID output: '${canister_id}'" >&2
+    exit 1
+  fi
+
+  printf '%s' "${canister_id}"
+}
+
+ensure_playground_canister_id() {
+  local canister_name="$1"
+  local canister_id_output=""
+
+  if canister_id_output="$(run_dfx_playground dfx canister id "${canister_name}" --playground 2>/dev/null)"; then
+    extract_canister_id "${canister_id_output}"
     return 0
   fi
 
-  echo "Reserving canister '${canister_name}' in playground..."
+  echo "Reserving canister '${canister_name}' in playground..." >&2
   run_dfx_playground dfx canister create "${canister_name}" --playground
-  run_dfx_playground dfx canister id "${canister_name}" --playground
+  canister_id_output="$(run_dfx_playground dfx canister id "${canister_name}" --playground)"
+  extract_canister_id "${canister_id_output}"
 }
 
 deploy_playground_with_dfx() {

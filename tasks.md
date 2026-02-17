@@ -46,7 +46,12 @@ Current real-http e2e still includes a local signing shortcut:
   - Validation:
     - Docs-only task, no behavior change.
 
-- [ ] `TM-X402-02` Add Red Tests for "No Local Signing Shortcut"
+- [x] `TM-X402-02` Add Red Tests for "No Local Signing Shortcut"
+  - Status:
+    - Started: `2026-02-17T09:25:44Z`
+    - Completed: `2026-02-17T09:26:25Z`
+  - Note:
+    - Added red assertions in `tests/e2e_x402_real_http.rs` that require paid retry to use canister `payment_header` and forbid local typed-data signing shortcut; validation now fails as expected before refactor.
   - Context:
     - `sign_payment_payload` path in `tests/e2e_x402_real_http.rs` bypasses canister artifacts.
   - Deliverables:

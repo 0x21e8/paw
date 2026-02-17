@@ -1,6 +1,7 @@
 use std::convert::Infallible;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 mod support;
@@ -53,6 +54,15 @@ const INITIAL_TOKEN_SUPPLY: u128 = 1_000_000_000_000;
 const VALID_BEFORE: u64 = 9_999_999_999;
 const TRANSFER_WITH_AUTH_SELECTOR: &str = "cf092995";
 const BALANCE_OF_SELECTOR: &str = "70a08231";
+static LOCAL_SIGNING_SHORTCUT_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+fn reset_local_signing_shortcut_calls() {
+    LOCAL_SIGNING_SHORTCUT_CALLS.store(0, Ordering::SeqCst);
+}
+
+fn local_signing_shortcut_calls() -> usize {
+    LOCAL_SIGNING_SHORTCUT_CALLS.load(Ordering::SeqCst)
+}
 
 #[derive(Clone, Copy)]
 struct TestPorts {
@@ -571,8 +581,9 @@ fn run_x402_scenario(require_approval: bool, seed: u16) {
         .block_on(token_balance(&rpc_url, &token_address, RECIPIENT_ADDRESS))
         .expect("balance query before settlement should pass");
 
+    reset_local_signing_shortcut_calls();
     let nonce = format!("0x{:064x}", seed as u64 + 7);
-    let paid = runtime
+    let (paid, retry_payment_header) = runtime
         .block_on(paid_retry_with_signed_header(
             &client,
             &rpc_url,
@@ -580,8 +591,18 @@ fn run_x402_scenario(require_approval: bool, seed: u16) {
             &requirement,
             &resource,
             &nonce,
+            &built_header.payment_header,
         ))
         .expect("paid retry should execute");
+    assert_eq!(
+        local_signing_shortcut_calls(),
+        0,
+        "paid retry must not use local typed-data signing shortcut"
+    );
+    assert_eq!(
+        retry_payment_header, built_header.payment_header,
+        "paid retry must use canister-generated payment_header"
+    );
     assert_eq!(paid.status(), reqwest::StatusCode::OK);
 
     let payment_response = paid
@@ -677,17 +698,24 @@ async fn paid_retry_with_signed_header(
     requirement: &PaymentRequirement,
     resource: &ResourceInfo,
     nonce: &str,
-) -> Result<reqwest::Response, String> {
+    canister_payment_header: &str,
+) -> Result<(reqwest::Response, String), String> {
+    if canister_payment_header.is_empty() {
+        return Err("canister payment header must be provided".to_string());
+    }
+
     let payload = sign_payment_payload(rpc_url, requirement, resource, nonce).await?;
     let payload_bytes = serde_json::to_vec(&payload).map_err(|err| err.to_string())?;
     let payment_signature = BASE64_STANDARD.encode(payload_bytes);
 
-    client
+    let response = client
         .get(url)
-        .header("Payment-Signature", payment_signature)
+        .header("Payment-Signature", payment_signature.clone())
         .send()
         .await
-        .map_err(|err| err.to_string())
+        .map_err(|err| err.to_string())?;
+
+    Ok((response, payment_signature))
 }
 
 async fn sign_payment_payload(
@@ -696,6 +724,8 @@ async fn sign_payment_payload(
     resource: &ResourceInfo,
     nonce: &str,
 ) -> Result<PaymentPayload, String> {
+    LOCAL_SIGNING_SHORTCUT_CALLS.fetch_add(1, Ordering::SeqCst);
+
     let authorization = AuthorizationPayload {
         from: PAYER_ADDRESS.to_string(),
         to: requirement.pay_to.clone(),

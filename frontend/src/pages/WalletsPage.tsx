@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { Principal } from "@icp-sdk/core/principal";
+import { useSearchParams } from "react-router-dom";
 import { IconCheck, IconCopy, IconPlus, IconWallet } from "../components/Icons";
 import { useWallet } from "../lib/AuthContext";
 import { BACKEND_CANISTER_ID } from "../lib/config";
@@ -17,6 +18,7 @@ function optionValue<T>(value: [] | [T] | T | null | undefined): T | null {
 }
 
 export function WalletsPage() {
+  const [searchParams, setSearchParams] = useSearchParams();
   const { call, refreshWallets, selectedWalletId, setSelectedWalletId, wallets } = useWallet();
   const [showCreate, setShowCreate] = useState(false);
   const [inviteWalletId, setInviteWalletId] = useState<string | null>(null);
@@ -42,6 +44,18 @@ export function WalletsPage() {
   useEffect(() => {
     void loadMyInvites();
   }, [loadMyInvites]);
+
+  useEffect(() => {
+    const openInviteWalletId = searchParams.get("openInviteFor");
+    if (!openInviteWalletId) return;
+    if (!wallets.some((wallet) => wallet.wallet_id === openInviteWalletId)) return;
+
+    setInviteWalletId(openInviteWalletId);
+
+    const nextParams = new URLSearchParams(searchParams);
+    nextParams.delete("openInviteFor");
+    setSearchParams(nextParams, { replace: true });
+  }, [searchParams, setSearchParams, wallets]);
 
   const revokeInvite = async (inviteId: string) => {
     setRevokeInviteId(inviteId);

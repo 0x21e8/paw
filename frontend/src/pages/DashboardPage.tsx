@@ -1,185 +1,376 @@
-import React, { useEffect, useState } from "react";
-import { useWallet } from "../lib/AuthContext";
-import { copyToClipboard, formatNs, truncate } from "../lib/format";
+import React, { useEffect, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { IconCopy, IconWallet } from "../components/Icons";
-import { Link } from "react-router-dom";
+import { useWallet } from "../lib/AuthContext";
+import { copyToClipboard, truncate } from "../lib/format";
+import {
+  extractUsdPortfolioTotal,
+  formatUsd,
+  networkLabel,
+} from "../lib/alchemyPortfolio";
+
+const DEFAULT_ALCHEMY_NETWORK = "base-mainnet";
+
+type BalanceState =
+  | {
+      status: "idle" | "loading" | "ready" | "missing-key";
+      totalUsd: number;
+      chainName: string;
+      message: string | null;
+    }
+  | {
+      status: "error";
+      totalUsd: number;
+      chainName: string;
+      message: string;
+    };
+
+function hasAgentPrincipal(value: any): boolean {
+  if (Array.isArray(value)) {
+    return value.length > 0 && value[0] != null;
+  }
+  return value != null;
+}
 
 export function DashboardPage() {
-  const { call, principal, selectedWallet, wallets } = useWallet();
-  const [stats, setStats] = useState({
-    wallets: 0,
-    policies: 0,
-    pendingApprovals: 0,
+  const { selectedWallet } = useWallet();
+  const navigate = useNavigate();
+  const alchemyApiKey =
+    (import.meta.env.VITE_ALCHEMY_API_KEY as string | undefined)?.trim() ?? "";
+  const alchemyNetwork =
+    (
+      (import.meta.env.VITE_ALCHEMY_NETWORK as string | undefined)?.trim() ||
+      DEFAULT_ALCHEMY_NETWORK
+    ).toLowerCase();
+
+  const [copyState, setCopyState] = useState<"idle" | "success" | "error">(
+    "idle"
+  );
+  const [balance, setBalance] = useState<BalanceState>({
+    status: "idle",
+    totalUsd: 0,
+    chainName: networkLabel(alchemyNetwork),
+    message: null,
   });
-  const [recentRequests, setRecentRequests] = useState<any[]>([]);
-  const [copied, setCopied] = useState(false);
+  const copyResetTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
-    loadDashboardData();
-  }, [call, wallets.length]);
-
-  async function loadDashboardData() {
-    try {
-      const [policiesRes, approvalsRes] = await Promise.allSettled([
-        call("list_policies", [], [{ limit: [1n], offset: [] }]),
-        call("list_pending_approvals", [{ limit: [5n], offset: [] }]),
-      ]);
-
-      setStats({
-        wallets: wallets.length,
-        policies:
-          policiesRes.status === "fulfilled"
-            ? Number(policiesRes.value.total)
-            : 0,
-        pendingApprovals:
-          approvalsRes.status === "fulfilled"
-            ? Number(approvalsRes.value.total)
-            : 0,
-      });
-
-      if (approvalsRes.status === "fulfilled") {
-        setRecentRequests(approvalsRes.value.items.slice(0, 5));
+    return () => {
+      if (copyResetTimerRef.current !== null) {
+        window.clearTimeout(copyResetTimerRef.current);
       }
-    } catch (e) {
-      // Backend not yet deployed — show empty state
-      console.warn("Could not load dashboard data:", e);
-    }
-  }
+    };
+  }, []);
 
-  async function handleCopy(text: string) {
-    const ok = await copyToClipboard(text);
-    if (ok) {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
+  useEffect(() => {
+    const evmAddress = selectedWallet?.evm_address;
+    const fallbackChainName = networkLabel(alchemyNetwork);
+
+    if (!evmAddress) {
+      setBalance({
+        status: "idle",
+        totalUsd: 0,
+        chainName: fallbackChainName,
+        message: "Select a wallet to view balances.",
+      });
+      return;
     }
-  }
+
+    if (!alchemyApiKey) {
+      setBalance({
+        status: "missing-key",
+        totalUsd: 0,
+        chainName: fallbackChainName,
+        message: "Set VITE_ALCHEMY_API_KEY to load portfolio balances.",
+      });
+      return;
+    }
+
+    const abortController = new AbortController();
+
+    setBalance({
+      status: "loading",
+      totalUsd: 0,
+      chainName: fallbackChainName,
+      message: "Loading live balance...",
+    });
+
+    const loadPortfolio = async () => {
+      try {
+        const response = await fetch(
+          `https://api.g.alchemy.com/data/v1/${alchemyApiKey}/assets/tokens/by-address`,
+          {
+            method: "POST",
+            headers: {
+              Accept: "application/json",
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              addresses: [evmAddress],
+              networks: [alchemyNetwork],
+              withPrices: true,
+            }),
+            signal: abortController.signal,
+          }
+        );
+
+        if (!response.ok) {
+          throw new Error(`Alchemy request failed (${response.status})`);
+        }
+
+        const payload = await response.json();
+        const { totalUsd, detectedNetwork } = extractUsdPortfolioTotal(payload);
+        setBalance({
+          status: "ready",
+          totalUsd,
+          chainName: networkLabel(detectedNetwork ?? alchemyNetwork),
+          message: null,
+        });
+      } catch (error) {
+        if (abortController.signal.aborted) return;
+        setBalance({
+          status: "error",
+          totalUsd: 0,
+          chainName: fallbackChainName,
+          message:
+            error instanceof Error
+              ? error.message
+              : "Could not load portfolio balance.",
+        });
+      }
+    };
+
+    void loadPortfolio();
+
+    return () => {
+      abortController.abort();
+    };
+  }, [
+    alchemyApiKey,
+    alchemyNetwork,
+    selectedWallet?.evm_address,
+    selectedWallet?.wallet_id,
+  ]);
+
+  const handleCopyAddress = async () => {
+    if (!selectedWallet?.evm_address) return;
+    const copied = await copyToClipboard(selectedWallet.evm_address);
+    setCopyState(copied ? "success" : "error");
+
+    if (copyResetTimerRef.current !== null) {
+      window.clearTimeout(copyResetTimerRef.current);
+    }
+    copyResetTimerRef.current = window.setTimeout(() => {
+      setCopyState("idle");
+    }, 1800);
+  };
+
+  const openCreateInvitation = () => {
+    if (!selectedWallet) return;
+    const walletId = encodeURIComponent(selectedWallet.wallet_id);
+    navigate(`/wallets?openInviteFor=${walletId}`);
+  };
 
   return (
     <div>
       <div className="page-header animate-in">
         <h1>Dashboard</h1>
-        <p>Overview of your agent wallet</p>
+        <p>Overview of your active wallet.</p>
       </div>
 
-      {/* Wallet address card */}
-      <div className="card animate-in stagger-1" style={{ marginBottom: "var(--space-6)" }}>
-        <div className="card-body" style={{ display: "flex", alignItems: "center", gap: "var(--space-4)" }}>
-          <div style={{
-            width: 40,
-            height: 40,
-            borderRadius: "var(--radius-md)",
-            background: "var(--accent-dim)",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            flexShrink: 0,
-          }}>
-            <IconWallet style={{ width: 20, height: 20, color: "var(--accent)" }} />
-          </div>
-          <div style={{ flex: 1, minWidth: 0 }}>
-            <div style={{ fontSize: "var(--text-xs)", color: "var(--text-tertiary)", marginBottom: 4, textTransform: "uppercase", letterSpacing: "0.06em", fontWeight: 500 }}>
-              Active Wallet
-            </div>
-            {selectedWallet ? (
-              <div style={{ display: "grid", gap: "var(--space-1)" }}>
-                <div style={{ fontWeight: 500 }}>{selectedWallet.label}</div>
-                <code className="mono">{selectedWallet.wallet_id}</code>
-                <code className="mono">{selectedWallet.evm_address}</code>
+      <div className="card animate-in stagger-1">
+        <div className="card-body" style={{ display: "grid", gap: "var(--space-6)" }}>
+          <div
+            style={{
+              display: "flex",
+              alignItems: "flex-start",
+              justifyContent: "space-between",
+              flexWrap: "wrap",
+              gap: "var(--space-4)",
+            }}
+          >
+            <div style={{ display: "flex", alignItems: "center", gap: "var(--space-4)" }}>
+              <div
+                style={{
+                  width: 40,
+                  height: 40,
+                  borderRadius: "var(--radius-md)",
+                  background: "var(--accent-dim)",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  flexShrink: 0,
+                }}
+              >
+                <IconWallet style={{ width: 20, height: 20, color: "var(--accent)" }} />
               </div>
-            ) : (
-              <div style={{ color: "var(--text-tertiary)" }}>No wallet selected</div>
-            )}
-          </div>
-          <div style={{ minWidth: 280 }}>
-            <div style={{ fontSize: "var(--text-xs)", color: "var(--text-tertiary)", marginBottom: 4, textTransform: "uppercase", letterSpacing: "0.06em", fontWeight: 500 }}>
-              Principal
-            </div>
-            <div style={{ display: "flex", alignItems: "center", gap: "var(--space-3)" }}>
-              <code className="mono" style={{ fontSize: "var(--text-sm)", color: "var(--text-primary)" }}>
-                {principal ?? "—"}
-              </code>
-              {principal && (
-                <button
-                  className="btn btn-ghost btn-icon btn-sm"
-                  onClick={() => handleCopy(principal)}
-                  title="Copy principal"
+              <div style={{ minWidth: 0 }}>
+                <div
+                  style={{
+                    fontSize: "var(--text-xs)",
+                    color: "var(--text-tertiary)",
+                    marginBottom: 4,
+                    textTransform: "uppercase",
+                    letterSpacing: "0.06em",
+                    fontWeight: 500,
+                  }}
                 >
-                  <IconCopy style={{ width: 14, height: 14 }} />
+                  Active Wallet
+                </div>
+                <div style={{ fontSize: "var(--text-lg)", fontWeight: 600 }}>
+                  {selectedWallet?.label ?? "No wallet selected"}
+                </div>
+                {selectedWallet && (
+                  <div
+                    style={{
+                      marginTop: "var(--space-1)",
+                      fontSize: "var(--text-xs)",
+                      color: "var(--text-tertiary)",
+                      fontFamily: "var(--font-mono)",
+                    }}
+                  >
+                    Wallet ID: {truncate(selectedWallet.wallet_id, 10, 8)}
+                  </div>
+                )}
+              </div>
+            </div>
+            <span className="badge badge-info">{balance.chainName}</span>
+          </div>
+
+          {selectedWallet ? (
+            <div
+              style={{
+                display: "grid",
+                gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
+                gap: "var(--space-5)",
+                alignItems: "end",
+              }}
+            >
+              <div>
+                <div
+                  style={{
+                    fontSize: "var(--text-xs)",
+                    color: "var(--text-tertiary)",
+                    textTransform: "uppercase",
+                    letterSpacing: "0.06em",
+                    fontWeight: 500,
+                    marginBottom: "var(--space-2)",
+                  }}
+                >
+                  Portfolio Value (USD)
+                </div>
+                <div
+                  style={{
+                    fontFamily: "var(--font-mono)",
+                    fontSize: "var(--text-3xl)",
+                    lineHeight: 1.15,
+                    letterSpacing: "-0.02em",
+                  }}
+                >
+                  {balance.status === "ready" ? formatUsd(balance.totalUsd) : "—"}
+                </div>
+                <div
+                  style={{
+                    marginTop: "var(--space-2)",
+                    color: "var(--text-tertiary)",
+                    fontSize: "var(--text-xs)",
+                  }}
+                >
+                  {balance.status === "ready" && balance.totalUsd === 0
+                    ? "No priced assets were found for this address."
+                    : balance.message ?? "Live balance from Alchemy portfolio data."}
+                </div>
+              </div>
+
+              <div style={{ justifySelf: "start" }}>
+                <div style={{ fontSize: "var(--text-xs)", color: "var(--text-tertiary)", marginBottom: "var(--space-2)" }}>
+                  Address
+                </div>
+                <div style={{ display: "flex", alignItems: "center", gap: "var(--space-2)" }}>
+                  <code className="mono">{truncate(selectedWallet.evm_address, 8, 6)}</code>
+                  <button
+                    className="btn btn-ghost btn-icon btn-sm"
+                    onClick={() => void handleCopyAddress()}
+                    aria-label="Copy full wallet address"
+                    title="Copy full wallet address"
+                  >
+                    <IconCopy style={{ width: 14, height: 14 }} />
+                  </button>
+                </div>
+                <div
+                  aria-live="polite"
+                  style={{
+                    minHeight: 18,
+                    marginTop: "var(--space-1)",
+                    fontSize: "var(--text-xs)",
+                    color:
+                      copyState === "success"
+                        ? "var(--accent)"
+                        : copyState === "error"
+                          ? "var(--danger)"
+                          : "var(--text-tertiary)",
+                  }}
+                >
+                  {copyState === "success"
+                    ? "Address copied."
+                    : copyState === "error"
+                      ? "Copy failed."
+                      : ""}
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="empty-state" style={{ padding: "var(--space-8) var(--space-4)" }}>
+              <p>Select or create a wallet to view dashboard details.</p>
+            </div>
+          )}
+
+          {selectedWallet && (
+            <div
+              style={{
+                border: "1px solid var(--border-subtle)",
+                borderRadius: "var(--radius-md)",
+                padding: "var(--space-4)",
+                background: "var(--bg-root)",
+              }}
+            >
+              <div
+                style={{
+                  fontSize: "var(--text-xs)",
+                  color: "var(--text-tertiary)",
+                  marginBottom: "var(--space-2)",
+                  textTransform: "uppercase",
+                  letterSpacing: "0.06em",
+                  fontWeight: 500,
+                }}
+              >
+                Agent State
+              </div>
+              {hasAgentPrincipal(selectedWallet.agent_principal) ? (
+                <div
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "var(--space-2)",
+                    padding: "6px 10px",
+                    borderRadius: 999,
+                    background: "var(--accent-dim)",
+                    color: "var(--accent)",
+                    fontSize: "var(--text-sm)",
+                    fontWeight: 500,
+                  }}
+                >
+                  <span className="status-dot active" />
+                  Agent connected
+                </div>
+              ) : (
+                <button className="btn btn-primary btn-sm" onClick={openCreateInvitation}>
+                  Create Agent Invitation
                 </button>
               )}
-              {copied && (
-                <span style={{ fontSize: "var(--text-xs)", color: "var(--accent)" }}>
-                  Copied
-                </span>
-              )}
             </div>
-          </div>
-        </div>
-      </div>
-
-      {/* Stats grid */}
-      <div className="stat-grid" style={{ marginBottom: "var(--space-6)" }}>
-        <div className="stat-card animate-in stagger-2">
-          <div className="stat-label">Wallets</div>
-          <div className="stat-value">{stats.wallets}</div>
-        </div>
-        <div className="stat-card animate-in stagger-3">
-          <div className="stat-label">Policies</div>
-          <div className="stat-value">{stats.policies}</div>
-        </div>
-        <div className="stat-card animate-in stagger-4">
-          <div className="stat-label">Pending Approvals</div>
-          <div className="stat-value" style={{ color: stats.pendingApprovals > 0 ? "var(--warning)" : undefined }}>
-            {stats.pendingApprovals}
-          </div>
-          {stats.pendingApprovals > 0 && (
-            <Link to="/approvals" style={{ fontSize: "var(--text-xs)" }}>
-              Review now &rarr;
-            </Link>
           )}
         </div>
-      </div>
-
-      {/* Recent pending approvals */}
-      <div className="card animate-in stagger-5">
-        <div className="card-header">
-          <h2>Pending Approvals</h2>
-          <Link to="/approvals" className="btn btn-ghost btn-sm">
-            View all
-          </Link>
-        </div>
-        {recentRequests.length === 0 ? (
-          <div className="empty-state">
-            <p>No pending approvals</p>
-          </div>
-        ) : (
-          <div className="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>Request ID</th>
-                  <th>Agent</th>
-                  <th>Created</th>
-                </tr>
-              </thead>
-              <tbody>
-                {recentRequests.map((item: any) => (
-                  <tr key={item.request_id}>
-                    <td>
-                      <code className="mono">{truncate(item.request_id, 8, 6)}</code>
-                    </td>
-                    <td>
-                      <code className="mono">{truncate(item.agent_principal.toText?.() ?? item.agent_principal, 6, 4)}</code>
-                    </td>
-                    <td style={{ color: "var(--text-tertiary)" }}>
-                      {formatNs(item.created_at_ns)}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
       </div>
     </div>
   );

@@ -55,7 +55,8 @@ use crate::domain::x402::{
 use crate::service::guards::{
     ensure_active_agent_with_audit, ensure_active_wallet_submitter, ensure_controller,
     ensure_policy_owner, ensure_policy_owner_or_delegated_agent, ensure_wallet_owner,
-    facilitator_urls_match, validate_field_size, validate_x402_field_size, PolicyCreatorAuth,
+    ensure_wallet_owner_or_active_bound_agent, facilitator_urls_match, validate_field_size,
+    validate_x402_field_size, PolicyCreatorAuth,
 };
 use crate::state::store;
 
@@ -1855,22 +1856,7 @@ pub(crate) fn get_request_internal(
     };
 
     if !is_caller_controller(caller) {
-        let Some(owner_principal) = store::get_wallet_owner(&request.wallet_id) else {
-            return Err(ApiError::new(
-                ReasonCode::WALLET_NOT_FOUND,
-                format!(
-                    "wallet {} not found for request {request_id}",
-                    request.wallet_id
-                ),
-            ));
-        };
-
-        if owner_principal != caller {
-            return Err(ApiError::new(
-                ReasonCode::UNAUTHORIZED_WALLET_OWNER,
-                "caller is not wallet owner",
-            ));
-        }
+        ensure_wallet_owner_or_active_bound_agent(caller, &request.wallet_id)?;
     }
 
     let (audit_events, audit_events_total) =

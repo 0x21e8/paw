@@ -348,6 +348,22 @@ fn cross_tenant_request_actions_are_rejected_for_non_owner_even_if_they_own_anot
     let callback_err = attacker_hash.expect_err("non-owner callback should be rejected");
     assert_eq!(callback_err.reason_code, "unauthorized_callback_caller");
 
+    let delegated_view: ApiResult<GetRequestResponse> = query_call(
+        &pic,
+        canister_id,
+        delegated_agent,
+        "get_request",
+        encode_args((
+            submitted.request_id.clone(),
+            Option::<PaginationInput>::None,
+        ))
+        .expect("get request args should encode"),
+    );
+    let delegated_view = delegated_view
+        .expect("wallet-bound delegated agent should be able to read request details");
+    assert_eq!(delegated_view.request.wallet_id, owner_wallet.wallet_id);
+    assert_eq!(delegated_view.request.agent_principal, delegated_agent);
+
     let cross_tenant_view: ApiResult<GetRequestResponse> = query_call(
         &pic,
         canister_id,

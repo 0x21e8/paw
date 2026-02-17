@@ -39,6 +39,28 @@ function getPaymentRequiredHeader(response: { headers: Headers }): string | unde
   );
 }
 
+function getPaymentResponseHeader(response: { headers: Headers }): string | undefined {
+  return (
+    response.headers.get("Payment-Response") ??
+    response.headers.get("X-Payment-Response") ??
+    undefined
+  );
+}
+
+function canonicalPaymentHeaderFailureReason(paymentHeader: string): string | undefined {
+  const prefix = "PAYMENT-SIGNATURE: x402v2:";
+  if (!paymentHeader.startsWith(prefix)) {
+    return "invalid canister payment header format: expected PAYMENT-SIGNATURE: x402v2:<hex>";
+  }
+
+  const signatureHex = paymentHeader.slice(prefix.length);
+  if (!signatureHex || !/^[0-9a-fA-F]+$/.test(signatureHex)) {
+    return "invalid canister payment header format: expected PAYMENT-SIGNATURE: x402v2:<hex>";
+  }
+
+  return undefined;
+}
+
 export interface X402PaymentEngineClient {
   submitX402PaymentRequest(input: {
     walletId: string;
@@ -148,6 +170,17 @@ export class X402PaymentEngine {
       facilitatorUrl,
       supportedCapabilities: this.supportedCapabilities,
     });
+    const invalidPaymentHeader = canonicalPaymentHeaderFailureReason(builtHeader.paymentHeader);
+    if (invalidPaymentHeader) {
+      await this.canisterClient.submitX402PaymentResult({
+        requestId: submitted.requestId,
+        submissionId: createSubmissionId(),
+        result: "PaymentFailed",
+        failureSource: "Facilitator",
+        failureDetail: invalidPaymentHeader,
+      });
+      throw new PaymentFailedError(submitted.requestId, "Facilitator", invalidPaymentHeader);
+    }
 
     const retryHeaders = new Headers(init?.headers);
     retryHeaders.set("Payment-Signature", builtHeader.paymentHeader);
@@ -157,7 +190,7 @@ export class X402PaymentEngine {
       headers: retryHeaders,
     });
 
-    const paymentResponse = paidResponse.headers.get("Payment-Response") ?? undefined;
+    const paymentResponse = getPaymentResponseHeader(paidResponse);
 
     await this.canisterClient.submitX402PaymentResult({
       requestId: submitted.requestId,

@@ -31,7 +31,7 @@ test("fetchWithPayment handles 402 and retries with payment header", async () =>
     return {
       status: 200,
       ok: true,
-      headers: new Headers({ "Payment-Response": "ok" }),
+      headers: new Headers({ "X-Payment-Response": "ok" }),
       text: async () => "paid"
     };
   };
@@ -55,7 +55,11 @@ test("fetchWithPayment handles 402 and retries with payment header", async () =>
         };
       },
       async buildX402PaymentHeader() {
-        return { requestId: "req-1", status: "SubmittedWithPaymentHeader", paymentHeader: "x402v2:sig" };
+        return {
+          requestId: "req-1",
+          status: "SubmittedWithPaymentHeader",
+          paymentHeader: "PAYMENT-SIGNATURE: x402v2:aabbcc"
+        };
       },
       async submitX402PaymentResult(input) {
         reported.push(input);
@@ -72,9 +76,10 @@ test("fetchWithPayment handles 402 and retries with payment header", async () =>
   const result = await engine.fetchWithPayment("wallet-1", "https://api.example.com/resource");
   assert.equal(result.status, 200);
   assert.equal(calls.length, 2);
-  assert.equal(calls[1].init.headers.get("Payment-Signature"), "x402v2:sig");
+  assert.equal(calls[1].init.headers.get("Payment-Signature"), "PAYMENT-SIGNATURE: x402v2:aabbcc");
   assert.equal(reported.length, 1);
   assert.equal(reported[0].result, "PaidAndDelivered");
+  assert.equal(reported[0].paymentResponse, "ok");
 });
 
 test("fetchWithPayment throws policy deny", async () => {
@@ -169,7 +174,11 @@ test("fetchWithPayment reports failed paid attempt and throws", async () => {
         };
       },
       async buildX402PaymentHeader() {
-        return { requestId: "req-4", status: "SubmittedWithPaymentHeader", paymentHeader: "x402v2:sig" };
+        return {
+          requestId: "req-4",
+          status: "SubmittedWithPaymentHeader",
+          paymentHeader: "PAYMENT-SIGNATURE: x402v2:deadbeef"
+        };
       },
       async submitX402PaymentResult(input) {
         reported.push(input);
@@ -206,4 +215,63 @@ test("fetchWithPayment reports failed paid attempt and throws", async () => {
   assert.equal(reported.length, 1);
   assert.equal(reported[0].result, "PaymentFailed");
   assert.equal(reported[0].failureSource, "ProtectedResource");
+});
+
+test("fetchWithPayment rejects malformed canister payment header and reports facilitator failure", async () => {
+  const reported = [];
+  const calls = [];
+
+  const engine = new X402PaymentEngine({
+    canisterClient: {
+      async submitX402PaymentRequest() {
+        return {
+          requestId: "req-5",
+          status: "Approved",
+          policyDecision: "AutoApprove",
+          policyExplain: {
+            decision: "AutoApprove",
+            evaluatedPolicies: [],
+            matchedRules: [],
+            failedConditions: [],
+            reasonCode: "AUTO"
+          }
+        };
+      },
+      async buildX402PaymentHeader() {
+        return {
+          requestId: "req-5",
+          status: "SubmittedWithPaymentHeader",
+          paymentHeader: "x402v2:not-canonical"
+        };
+      },
+      async submitX402PaymentResult(input) {
+        reported.push(input);
+        return "PaymentFailed";
+      },
+      async pollForApproval() {
+        return "Approved";
+      }
+    },
+    fetchFn: async (url, init) => {
+      calls.push({ url, init });
+      return {
+        status: 402,
+        ok: false,
+        headers: new Headers({ "Payment-Required": toB64("{}") })
+      };
+    },
+    defaultFacilitatorUrl: "https://facilitator"
+  });
+
+  await assert.rejects(
+    () => engine.fetchWithPayment("wallet-1", "https://api.example.com/resource"),
+    (error) => error instanceof PaymentFailedError
+      && error.failureSource === "Facilitator"
+      && /invalid canister payment header format/.test(error.message)
+  );
+
+  assert.equal(calls.length, 1);
+  assert.equal(reported.length, 1);
+  assert.equal(reported[0].result, "PaymentFailed");
+  assert.equal(reported[0].failureSource, "Facilitator");
 });

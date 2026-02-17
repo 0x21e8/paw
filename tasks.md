@@ -121,7 +121,14 @@ Current real-http e2e still includes a local signing shortcut:
     - `cargo test --test e2e_x402_real_http -- --ignored --nocapture --test-threads 1`
     - `cargo test --test e2e_main_flows -- --nocapture`
 
-- [ ] `TM-X402-06` SDK Engine Alignment (If Needed by New Contract)
+- [x] `TM-X402-06` SDK Engine Alignment (If Needed by New Contract)
+  - Status:
+    - Started: `2026-02-17T10:08:14Z`
+    - Completed: `2026-02-17T10:09:48Z`
+  - Note:
+    - Updated `agent-wallet-sdk/src/x402-engine.ts` to enforce canonical canister payment header format (`PAYMENT-SIGNATURE: x402v2:<hex>`) before retry; malformed headers now fail closed and are reported as facilitator payment failures.
+    - Added `Payment-Response` / `X-Payment-Response` fallback extraction to keep SDK result reporting aligned with the real-http e2e contract.
+    - Expanded `agent-wallet-sdk/test/x402-engine.test.mjs` coverage for canonical retry header passthrough, response-header fallback, and malformed-header rejection/reporting behavior.
   - Context:
     - `agent-wallet-sdk/src/x402-engine.ts` must mirror the same payment-header semantics as e2e.
   - Deliverables:

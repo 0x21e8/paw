@@ -1,7 +1,9 @@
+use std::collections::HashSet;
 use std::convert::Infallible;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 mod support;
@@ -40,7 +42,7 @@ use support::{
     setup_canister_with_config, update_call,
 };
 use tokio::net::TcpListener;
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, Mutex};
 
 const PAYER_ADDRESS: &str = "0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266";
 const RECIPIENT_ADDRESS: &str = "0x1111111111111111111111111111111111111111";
@@ -52,6 +54,13 @@ const PAYMENT_AMOUNT: u128 = 100;
 const INITIAL_TOKEN_SUPPLY: u128 = 1_000_000_000_000;
 const ERC20_TRANSFER_SELECTOR: &str = "a9059cbb";
 const BALANCE_OF_SELECTOR: &str = "70a08231";
+const FACILITATOR_INVALID_PAYMENT_HEADER: &str = "invalid_payment_header";
+const FACILITATOR_INVALID_VERIFY_REQUEST: &str = "invalid_verify_request";
+const FACILITATOR_INVALID_SETTLE_REQUEST: &str = "invalid_settle_request";
+const FACILITATOR_UNVERIFIED_PAYMENT: &str = "unverified_payment";
+const FACILITATOR_UNSUPPORTED_SCHEME: &str = "unsupported_scheme";
+const FACILITATOR_UNSUPPORTED_NETWORK: &str = "unsupported_network";
+const FACILITATOR_INVALID_PAYMENT_REQUIREMENTS: &str = "invalid_payment_requirements";
 static LOCAL_SIGNING_SHORTCUT_CALLS: AtomicUsize = AtomicUsize::new(0);
 
 fn reset_local_signing_shortcut_calls() {
@@ -132,10 +141,29 @@ struct FacilitatorRequest {
     payment_requirements: PaymentRequirement,
 }
 
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FacilitatorIncomingRequest {
+    x402_version: Option<u8>,
+    payment_header: Option<String>,
+    payment_requirements: Option<PaymentRequirement>,
+}
+
 #[derive(Clone)]
 struct FacilitatorState {
     rpc_url: String,
     from_address: String,
+    verified_requests: Arc<Mutex<HashSet<String>>>,
+}
+
+impl FacilitatorState {
+    fn new(rpc_url: String, from_address: String) -> Self {
+        Self {
+            rpc_url,
+            from_address,
+            verified_requests: Arc::new(Mutex::new(HashSet::new())),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -440,10 +468,7 @@ fn run_x402_scenario(require_approval: bool, seed: u16) {
 
     let facilitator_server = runtime.block_on(spawn_facilitator_server(
         ports.facilitator,
-        FacilitatorState {
-            rpc_url: rpc_url.clone(),
-            from_address: PAYER_ADDRESS.to_string(),
-        },
+        FacilitatorState::new(rpc_url.clone(), PAYER_ADDRESS.to_string()),
     ));
 
     let api_server = runtime.block_on(spawn_api_server(
@@ -505,7 +530,7 @@ fn run_x402_scenario(require_approval: bool, seed: u16) {
     let submitted = env
         .submit_x402_request(
             &resource_origin,
-            payment_required_json,
+            payment_required_json.clone(),
             &facilitator_url,
             &format!("real-http-{}", if require_approval { "s2" } else { "s1" }),
         )
@@ -519,6 +544,21 @@ fn run_x402_scenario(require_approval: bool, seed: u16) {
     assert_eq!(submitted.status, expected_initial_status);
 
     if require_approval {
+        let blocked_before_approval = env
+            .build_x402_payment_header(
+                &submitted.request_id,
+                &facilitator_url,
+                &format!("pre-approval-nonce-{}", seed),
+            )
+            .expect_err("build x402 header must fail before required approval");
+        assert_eq!(
+            blocked_before_approval.reason_code,
+            ReasonCode::invalid_transition(
+                &RequestStatus::PendingApproval,
+                &RequestStatus::SignedPaymentPayload
+            )
+        );
+
         let wrong_approver = env
             .submit_request_approval(
                 env.attacker,
@@ -549,6 +589,67 @@ fn run_x402_scenario(require_approval: bool, seed: u16) {
     let balance_before = runtime
         .block_on(token_balance(&rpc_url, &token_address, RECIPIENT_ADDRESS))
         .expect("balance query before settlement should pass");
+
+    let verify_missing_header = runtime
+        .block_on(
+            client
+                .post(format!("{}/verify", facilitator_url))
+                .json(&json!({
+                    "x402Version": 2,
+                    "paymentRequirements": requirement,
+                }))
+                .send(),
+        )
+        .expect("verify request with missing payment header should execute");
+    assert_eq!(
+        verify_missing_header.status(),
+        reqwest::StatusCode::BAD_REQUEST
+    );
+    let verify_missing_header_json = runtime
+        .block_on(verify_missing_header.json::<Value>())
+        .expect("verify missing-header response should be json");
+    assert_eq!(
+        verify_missing_header_json,
+        json!({
+            "isValid": false,
+            "invalidReason": FACILITATOR_INVALID_PAYMENT_HEADER,
+        })
+    );
+
+    let settle_without_verify = runtime
+        .block_on(
+            client
+                .post(format!("{}/settle", facilitator_url))
+                .json(&FacilitatorRequest {
+                    x402_version: 2,
+                    payment_header: built_header.payment_header.clone(),
+                    payment_requirements: requirement.clone(),
+                })
+                .send(),
+        )
+        .expect("settle request without verify should execute");
+    assert_eq!(
+        settle_without_verify.status(),
+        reqwest::StatusCode::BAD_REQUEST
+    );
+    let settle_without_verify_json = runtime
+        .block_on(settle_without_verify.json::<Value>())
+        .expect("settle without-verify response should be json");
+    assert_eq!(
+        settle_without_verify_json,
+        json!({
+            "success": false,
+            "error": FACILITATOR_UNVERIFIED_PAYMENT,
+        })
+    );
+
+    let balance_after_negative = runtime
+        .block_on(token_balance(&rpc_url, &token_address, RECIPIENT_ADDRESS))
+        .expect("balance query after negative paths should pass");
+    assert_eq!(
+        balance_after_negative, balance_before,
+        "failed verify/settle paths must not change recipient balance"
+    );
 
     reset_local_signing_shortcut_calls();
     let (paid, retry_payment_header) = runtime
@@ -592,6 +693,34 @@ fn run_x402_scenario(require_approval: bool, seed: u16) {
         )
         .expect_err("duplicate submission id should be rejected");
     assert_eq!(replay.reason_code, ReasonCode::X402_RESULT_REPLAY);
+
+    let nonce_replay_candidate = env
+        .submit_x402_request(
+            &resource_origin,
+            payment_required_json,
+            &facilitator_url,
+            &format!("real-http-nonce-replay-{seed}"),
+        )
+        .expect("nonce replay candidate request should be accepted");
+    assert_eq!(nonce_replay_candidate.status, expected_initial_status);
+    if require_approval {
+        let approved = env
+            .submit_request_approval(
+                env.agent,
+                &nonce_replay_candidate.request_id,
+                ApprovalDecision::Approve,
+            )
+            .expect("wallet owner should approve nonce replay candidate request");
+        assert_eq!(approved, RequestStatus::Approved);
+    }
+    let nonce_replay = env
+        .build_x402_payment_header(
+            &nonce_replay_candidate.request_id,
+            &facilitator_url,
+            &format!("nonce-{}", seed),
+        )
+        .expect_err("reused nonce must be rejected for next x402 request");
+    assert_eq!(nonce_replay.reason_code, ReasonCode::X402_NONCE_REPLAY);
 
     let balance_after = runtime
         .block_on(token_balance(&rpc_url, &token_address, RECIPIENT_ADDRESS))
@@ -640,6 +769,27 @@ fn run_x402_scenario(require_approval: bool, seed: u16) {
     assert!(reason_codes
         .iter()
         .any(|code| code == ReasonCode::X402_PAID_AND_DELIVERED));
+    let policy_allow_index = reason_codes
+        .iter()
+        .position(|code| code == ReasonCode::X402_POLICY_ALLOW)
+        .expect("policy allow reason must be present");
+    let terminal_paid_index = reason_codes
+        .iter()
+        .rposition(|code| code == ReasonCode::X402_PAID_AND_DELIVERED)
+        .expect("terminal paid reason must be present");
+    assert!(
+        policy_allow_index < terminal_paid_index,
+        "policy allow must precede paid terminal event"
+    );
+    let terminal_paid_event = request_view
+        .audit_events
+        .iter()
+        .find(|event| event.reason_code == ReasonCode::X402_PAID_AND_DELIVERED)
+        .expect("terminal paid event should be present");
+    assert_eq!(
+        terminal_paid_event.to_status.as_ref(),
+        Some(&RequestStatus::PaidAndDelivered)
+    );
     if require_approval {
         assert!(reason_codes
             .iter()
@@ -647,12 +797,74 @@ fn run_x402_scenario(require_approval: bool, seed: u16) {
         assert!(reason_codes
             .iter()
             .any(|code| code == ReasonCode::UNAUTHORIZED_APPROVER));
+        let approval_index = reason_codes
+            .iter()
+            .position(|code| code == ReasonCode::APPROVAL_APPROVED)
+            .expect("approval event must be present when approval is required");
+        assert!(
+            approval_index < terminal_paid_index,
+            "approval must occur before paid terminal event"
+        );
     }
 
     runtime.block_on(api_server.stop());
     runtime.block_on(facilitator_server.stop());
     let _ = anvil.child.kill();
     let _ = anvil.child.wait();
+}
+
+#[test]
+fn facilitator_verify_rejects_missing_payment_header() {
+    let body = serde_json::to_vec(&json!({
+        "x402Version": 2,
+        "paymentRequirements": sample_payment_requirement(),
+    }))
+    .expect("verify payload should serialize");
+    let error = parse_facilitator_request(&body, FACILITATOR_INVALID_VERIFY_REQUEST)
+        .expect_err("missing payment header must be rejected");
+    assert_eq!(error, FACILITATOR_INVALID_PAYMENT_HEADER);
+}
+
+#[tokio::test]
+async fn facilitator_settle_rejects_unverified_payment_header() {
+    let state = FacilitatorState::new("http://127.0.0.1:1".to_string(), PAYER_ADDRESS.to_string());
+    let payload = FacilitatorRequest {
+        x402_version: 2,
+        payment_header: "PAYMENT-SIGNATURE: x402v2:deadbeef".to_string(),
+        payment_requirements: sample_payment_requirement(),
+    };
+
+    let key = facilitator_request_key(&payload);
+    assert!(
+        !state.verified_requests.lock().await.remove(&key),
+        "unverified payload must be rejected deterministically"
+    );
+
+    state.verified_requests.lock().await.insert(key.clone());
+    assert!(
+        state.verified_requests.lock().await.remove(&key),
+        "verified payload should be accepted once"
+    );
+    assert!(
+        !state.verified_requests.lock().await.remove(&key),
+        "verified payload must be single-use to preserve settle dependency semantics"
+    );
+}
+
+fn sample_payment_requirement() -> PaymentRequirement {
+    PaymentRequirement {
+        scheme: FACILITATOR_SCHEME.to_string(),
+        network: LOCAL_NETWORK.to_string(),
+        amount: PAYMENT_AMOUNT.to_string(),
+        pay_to: RECIPIENT_ADDRESS.to_string(),
+        max_timeout_seconds: 300,
+        asset: "0x2222222222222222222222222222222222222222".to_string(),
+        extra: json!({
+            "assetTransferMethod": "eip3009",
+            "name": TOKEN_NAME,
+            "version": TOKEN_VERSION,
+        }),
+    }
 }
 
 async fn paid_retry_with_signed_header(
@@ -738,32 +950,32 @@ async fn facilitator_service(
                 .await
                 .map(|collected| collected.to_bytes())
                 .unwrap_or_else(|_| Bytes::new());
-            let parsed = serde_json::from_slice::<FacilitatorRequest>(&body);
-            match parsed {
-                Ok(payload) if payload.x402_version == 2 => {
-                    if parse_x402_payment_header_signature(&payload.payment_header).is_err() {
-                        return Ok(json_response(
-                            StatusCode::BAD_REQUEST,
-                            json!({"isValid": false, "invalidReason": "invalid_payment_header"}),
-                        ));
-                    }
-
+            match parse_facilitator_request(&body, FACILITATOR_INVALID_VERIFY_REQUEST) {
+                Ok(payload) => {
+                    let verification_key = facilitator_request_key(&payload);
                     let call_result =
                         simulate_transfer_call(&state, &payload.payment_requirements).await;
                     match call_result {
-                        Ok(()) => json_response(
-                            StatusCode::OK,
-                            json!({"isValid": true, "payer": state.from_address}),
-                        ),
+                        Ok(()) => {
+                            state
+                                .verified_requests
+                                .lock()
+                                .await
+                                .insert(verification_key);
+                            json_response(
+                                StatusCode::OK,
+                                json!({"isValid": true, "payer": state.from_address}),
+                            )
+                        }
                         Err(reason) => json_response(
                             StatusCode::BAD_REQUEST,
                             json!({"isValid": false, "invalidReason": reason}),
                         ),
                     }
                 }
-                _ => json_response(
+                Err(reason) => json_response(
                     StatusCode::BAD_REQUEST,
-                    json!({"isValid": false, "invalidReason": "invalid_verify_request"}),
+                    json!({"isValid": false, "invalidReason": reason}),
                 ),
             }
         }
@@ -774,13 +986,18 @@ async fn facilitator_service(
                 .await
                 .map(|collected| collected.to_bytes())
                 .unwrap_or_else(|_| Bytes::new());
-            let parsed = serde_json::from_slice::<FacilitatorRequest>(&body);
-            match parsed {
-                Ok(payload) if payload.x402_version == 2 => {
-                    if parse_x402_payment_header_signature(&payload.payment_header).is_err() {
+            match parse_facilitator_request(&body, FACILITATOR_INVALID_SETTLE_REQUEST) {
+                Ok(payload) => {
+                    let verification_key = facilitator_request_key(&payload);
+                    let is_verified = state
+                        .verified_requests
+                        .lock()
+                        .await
+                        .remove(&verification_key);
+                    if !is_verified {
                         return Ok(json_response(
                             StatusCode::BAD_REQUEST,
-                            json!({"success": false, "error": "invalid_payment_header"}),
+                            json!({"success": false, "error": FACILITATOR_UNVERIFIED_PAYMENT}),
                         ));
                     }
 
@@ -800,9 +1017,9 @@ async fn facilitator_service(
                         ),
                     }
                 }
-                _ => json_response(
+                Err(reason) => json_response(
                     StatusCode::BAD_REQUEST,
-                    json!({"success": false, "error": "invalid_settle_request"}),
+                    json!({"success": false, "error": reason}),
                 ),
             }
         }
@@ -816,7 +1033,8 @@ async fn simulate_transfer_call(
     state: &FacilitatorState,
     requirement: &PaymentRequirement,
 ) -> Result<(), String> {
-    let data = encode_transfer_call(&requirement.pay_to, &requirement.amount)?;
+    let data = encode_transfer_call(&requirement.pay_to, &requirement.amount)
+        .map_err(|_| FACILITATOR_INVALID_PAYMENT_REQUIREMENTS.to_string())?;
 
     let _ = json_rpc(
         &state.rpc_url,
@@ -839,7 +1057,8 @@ async fn settle_transfer_call(
     state: &FacilitatorState,
     requirement: &PaymentRequirement,
 ) -> Result<String, String> {
-    let data = encode_transfer_call(&requirement.pay_to, &requirement.amount)?;
+    let data = encode_transfer_call(&requirement.pay_to, &requirement.amount)
+        .map_err(|_| FACILITATOR_INVALID_PAYMENT_REQUIREMENTS.to_string())?;
 
     let tx_hash_value = json_rpc(
         &state.rpc_url,
@@ -1052,6 +1271,48 @@ fn parse_x402_payment_header_signature(payment_header: &str) -> Result<&str, Str
     }
 
     Ok(signature_hex)
+}
+
+fn parse_facilitator_request(
+    body: &[u8],
+    invalid_request_reason: &'static str,
+) -> Result<FacilitatorRequest, &'static str> {
+    let payload = serde_json::from_slice::<FacilitatorIncomingRequest>(body)
+        .map_err(|_| invalid_request_reason)?;
+
+    if payload.x402_version != Some(2) {
+        return Err(invalid_request_reason);
+    }
+
+    let payment_header = payload
+        .payment_header
+        .ok_or(FACILITATOR_INVALID_PAYMENT_HEADER)?;
+    parse_x402_payment_header_signature(&payment_header)
+        .map_err(|_| FACILITATOR_INVALID_PAYMENT_HEADER)?;
+
+    let payment_requirements = payload.payment_requirements.ok_or(invalid_request_reason)?;
+    validate_payment_requirement(&payment_requirements)?;
+
+    Ok(FacilitatorRequest {
+        x402_version: 2,
+        payment_header,
+        payment_requirements,
+    })
+}
+
+fn validate_payment_requirement(requirement: &PaymentRequirement) -> Result<(), &'static str> {
+    if requirement.scheme != FACILITATOR_SCHEME {
+        return Err(FACILITATOR_UNSUPPORTED_SCHEME);
+    }
+    if requirement.network != LOCAL_NETWORK {
+        return Err(FACILITATOR_UNSUPPORTED_NETWORK);
+    }
+    Ok(())
+}
+
+fn facilitator_request_key(payload: &FacilitatorRequest) -> String {
+    serde_json::to_string(payload)
+        .unwrap_or_else(|_| format!("{}:{}", payload.x402_version, payload.payment_header))
 }
 
 fn x402_allow_spec(

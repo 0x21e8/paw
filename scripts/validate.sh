@@ -32,6 +32,9 @@ staged="false"
 working_tree="false"
 run_ignored_e2e="false"
 strict_optional_tools="${AGENT_WALLET_STRICT_OPTIONAL_TOOLS:-0}"
+pocket_ic_server_pid=""
+pocket_ic_server_port_file=""
+pocket_ic_server_log_file=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -65,12 +68,114 @@ log() {
   echo "validate[${mode}]: $*"
 }
 
+cleanup_pocket_ic_server() {
+  if [[ -n "${pocket_ic_server_pid}" ]]; then
+    kill "${pocket_ic_server_pid}" >/dev/null 2>&1 || true
+    wait "${pocket_ic_server_pid}" >/dev/null 2>&1 || true
+  fi
+  if [[ -n "${pocket_ic_server_port_file}" ]]; then
+    rm -f "${pocket_ic_server_port_file}" || true
+  fi
+  if [[ -n "${pocket_ic_server_log_file}" ]]; then
+    rm -f "${pocket_ic_server_log_file}" || true
+  fi
+}
+
+trap cleanup_pocket_ic_server EXIT
+
 have_cmd() {
   command -v "$1" >/dev/null 2>&1
 }
 
 have_cargo_subcommand() {
   cargo "$1" --version >/dev/null 2>&1
+}
+
+resolve_pocket_ic_version() {
+  sed -nE 's/^pocket-ic[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' Cargo.toml | head -n 1
+}
+
+resolve_pocket_ic_bin() {
+  if [[ -n "${POCKET_IC_BIN:-}" ]]; then
+    printf '%s\n' "${POCKET_IC_BIN}"
+    return 0
+  fi
+
+  local version
+  version="$(resolve_pocket_ic_version)"
+  if [[ -z "${version}" ]]; then
+    return 0
+  fi
+
+  local candidate="${TMPDIR:-/tmp}/pocket-ic-server-${version}/pocket-ic"
+  if [[ -x "${candidate}" ]]; then
+    printf '%s\n' "${candidate}"
+  fi
+}
+
+start_shared_pocket_ic_server() {
+  if [[ -n "${AGENT_WALLET_POCKET_IC_SERVER_URL:-}" ]]; then
+    return 0
+  fi
+  if [[ -n "${POCKET_IC_SERVER_URL:-}" ]]; then
+    export AGENT_WALLET_POCKET_IC_SERVER_URL="${POCKET_IC_SERVER_URL}"
+    return 0
+  fi
+  if [[ -n "${pocket_ic_server_pid}" ]]; then
+    return 0
+  fi
+
+  local pocket_ic_bin
+  pocket_ic_bin="$(resolve_pocket_ic_bin)"
+  if [[ -z "${pocket_ic_bin}" ]]; then
+    log "POCKET_IC_BIN not set and cached PocketIC binary not found; tests will use in-process PocketIC startup"
+    return 0
+  fi
+  if [[ ! -x "${pocket_ic_bin}" ]]; then
+    echo "validate: POCKET_IC_BIN path is not executable: ${pocket_ic_bin}" >&2
+    exit 1
+  fi
+
+  local startup_timeout_secs="${AGENT_WALLET_POCKET_IC_BOOT_TIMEOUT_SECS:-20}"
+  local ttl_secs="${AGENT_WALLET_POCKET_IC_TTL_SECS:-300}"
+  pocket_ic_server_port_file="$(mktemp "${TMPDIR:-/tmp}/agent-wallet-pocket-ic-port.XXXXXX")"
+  rm -f "${pocket_ic_server_port_file}"
+  pocket_ic_server_log_file="$(mktemp "${TMPDIR:-/tmp}/agent-wallet-pocket-ic-log.XXXXXX")"
+
+  "${pocket_ic_bin}" \
+    --port-file "${pocket_ic_server_port_file}" \
+    --ttl "${ttl_secs}" \
+    >"${pocket_ic_server_log_file}" 2>&1 &
+  pocket_ic_server_pid="$!"
+
+  local deadline=$((SECONDS + startup_timeout_secs))
+  local port=""
+  while (( SECONDS < deadline )); do
+    if [[ -s "${pocket_ic_server_port_file}" ]]; then
+      port="$(tr -d '[:space:]' < "${pocket_ic_server_port_file}")"
+      if [[ "${port}" =~ ^[0-9]+$ ]]; then
+        break
+      fi
+      port=""
+    fi
+
+    if ! kill -0 "${pocket_ic_server_pid}" >/dev/null 2>&1; then
+      echo "validate: shared PocketIC server failed to start." >&2
+      tail -n 40 "${pocket_ic_server_log_file}" >&2 || true
+      exit 1
+    fi
+    sleep 0.05
+  done
+
+  if [[ -z "${port}" ]]; then
+    echo "validate: timed out waiting ${startup_timeout_secs}s for shared PocketIC server startup." >&2
+    tail -n 40 "${pocket_ic_server_log_file}" >&2 || true
+    exit 1
+  fi
+
+  export AGENT_WALLET_POCKET_IC_SERVER_URL="http://127.0.0.1:${port}"
+  export POCKET_IC_SERVER_URL="${AGENT_WALLET_POCKET_IC_SERVER_URL}"
+  log "started shared PocketIC server at ${AGENT_WALLET_POCKET_IC_SERVER_URL}"
 }
 
 require_command() {
@@ -110,15 +215,21 @@ rust_test_runner() {
 }
 
 run_rust_full_tests() {
-  local runner
-  runner="$(rust_test_runner)"
-  if [[ "${runner}" == "nextest" ]]; then
-    log "running cargo nextest (all targets, all features)"
-    cargo nextest run --all-targets --all-features
-  else
-    log "running cargo test (all targets, all features)"
-    cargo test --all-targets --all-features
-  fi
+  local test_path
+  local target
+
+  start_shared_pocket_ic_server
+
+  log "running cargo test --lib --all-features"
+  cargo test --lib --all-features
+  log "running cargo test --doc --all-features"
+  cargo test --doc --all-features
+
+  for test_path in tests/*.rs; do
+    target="$(basename "${test_path}" .rs)"
+    log "running cargo test --test ${target} --all-features -- --test-threads 1"
+    cargo test --test "${target}" --all-features -- --test-threads 1
+  done
 }
 
 run_rust_smoke_tests() {
@@ -135,15 +246,9 @@ run_rust_smoke_tests() {
 
 run_rust_test_target() {
   local target="$1"
-  local runner
-  runner="$(rust_test_runner)"
-  if [[ "${runner}" == "nextest" ]]; then
-    log "running mapped integration target '${target}' via cargo nextest"
-    cargo nextest run --test "${target}" --all-features
-  else
-    log "running mapped integration target '${target}' via cargo test"
-    cargo test --test "${target}" --all-features
-  fi
+  start_shared_pocket_ic_server
+  log "running mapped integration target '${target}' via cargo test"
+  cargo test --test "${target}" --all-features -- --test-threads 1
 }
 
 collect_changed_files() {
@@ -320,8 +425,9 @@ run_full_mode() {
   run_frontend_build
 
   if [[ "${run_ignored_e2e}" == "true" ]]; then
+    start_shared_pocket_ic_server
     log "running ignored e2e x402 test"
-    cargo test --test e2e_x402_real_http -- --ignored --nocapture --test-threads 1
+    cargo test --test e2e_x402_real_http --all-features -- --ignored --nocapture --test-threads 1
   fi
 }
 

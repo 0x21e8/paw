@@ -57,6 +57,66 @@ icp network start --background
 icp network stop
 ```
 
+## Local Validation Workflow
+
+Git hooks run from `.githooks`:
+
+- `pre-commit` -> `./scripts/validate.sh fast --staged`
+- `pre-push` -> `./scripts/validate.sh full`
+
+Validation modes:
+
+```bash
+# quick local gate (format/lint + changed-scope tests)
+./scripts/validate.sh fast --staged
+
+# full local gate (candid, rust tests, sdk tests, frontend test+build)
+./scripts/validate.sh full
+
+# dependency/security audits
+./scripts/validate.sh security
+
+# release gate (full + security + coverage + mutation tests)
+./scripts/validate.sh release
+```
+
+PocketIC stability note:
+- `scripts/validate.sh` starts one shared PocketIC server per run and reuses it across integration targets.
+- To force tests to use an already-running server, set `AGENT_WALLET_POCKET_IC_SERVER_URL` (or `POCKET_IC_SERVER_URL`) to `http://127.0.0.1:<port>`.
+
+Optional toggles:
+
+- `AGENT_WALLET_PRE_PUSH_MODE=release` to run the release gate during pre-push.
+- `AGENT_WALLET_PRE_PUSH_RUN_IGNORED_E2E=1` to include ignored real x402 e2e in pre-push.
+- `AGENT_WALLET_STRICT_OPTIONAL_TOOLS=1` to fail if optional local tools are missing.
+
+## Local Speed and Quality Tooling
+
+`scripts/validate.sh` auto-detects and uses these tools when installed:
+
+- `cargo-nextest` for faster parallel test execution.
+- `sccache` for Rust compile caching (`RUSTC_WRAPPER=sccache`).
+- `cargo-llvm-cov` for coverage output (`target/llvm-cov/lcov.info`).
+- `cargo-mutants` for mutation testing on critical policy/x402 modules.
+
+Recommended install commands:
+
+```bash
+cargo install cargo-nextest
+cargo install sccache --locked
+cargo install cargo-llvm-cov
+cargo install cargo-mutants
+cargo install cargo-audit
+cargo install cargo-deny
+```
+
+For continuous local loops, use either:
+
+```bash
+cargo watch -x 'fmt --all -- --check' -x 'clippy --all-targets --all-features -- -D warnings' -x 'test --lib --all-features'
+bacon clippy
+```
+
 ## Local Deploy and Init Args
 
 The backend canister has `init(args: InitArgs)`.

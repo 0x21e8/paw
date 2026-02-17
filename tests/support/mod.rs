@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 use backend::api::dto::{
     ApiResult, ClaimAgentInviteInput, CreateAgentInput, CreateAgentInviteInput, CreatePolicyInput,
@@ -17,7 +18,136 @@ use backend::domain::policy::{
 };
 use backend::domain::request::{EvmIntent, RequestIntent};
 use candid::{decode_one, encode_one, Principal};
-use pocket_ic::{PocketIc, PocketIcBuilder};
+use pocket_ic::{PocketIc, PocketIcBuilder, LATEST_SERVER_VERSION};
+use reqwest::Url;
+
+fn shared_pocket_ic_server_url() -> &'static Url {
+    static SERVER_URL: OnceLock<Url> = OnceLock::new();
+
+    SERVER_URL.get_or_init(|| {
+        if let Some(explicit_url) = std::env::var("AGENT_WALLET_POCKET_IC_SERVER_URL")
+            .ok()
+            .or_else(|| std::env::var("POCKET_IC_SERVER_URL").ok())
+        {
+            return Url::parse(&explicit_url).unwrap_or_else(|error| {
+                panic!(
+                    "invalid PocketIC server URL '{}': {}",
+                    explicit_url, error
+                )
+            });
+        }
+
+        let timeout_secs = std::env::var("AGENT_WALLET_POCKET_IC_START_TIMEOUT_SECS")
+            .ok()
+            .and_then(|value| value.parse::<u64>().ok())
+            .unwrap_or(20);
+        let timeout = Duration::from_secs(timeout_secs);
+        let startup_retries = std::env::var("AGENT_WALLET_POCKET_IC_START_RETRIES")
+            .ok()
+            .and_then(|value| value.parse::<u32>().ok())
+            .unwrap_or(4);
+        let ttl_secs = std::env::var("AGENT_WALLET_POCKET_IC_TTL_SECS")
+            .ok()
+            .and_then(|value| value.parse::<u64>().ok())
+            .unwrap_or(120);
+
+        let binary_path = std::env::var_os("POCKET_IC_BIN").map(PathBuf::from).unwrap_or_else(|| {
+            std::env::temp_dir()
+                .join(format!("pocket-ic-server-{LATEST_SERVER_VERSION}"))
+                .join("pocket-ic")
+        });
+
+        if !binary_path.exists() {
+            panic!(
+                "PocketIC binary not found at {}. Set AGENT_WALLET_POCKET_IC_SERVER_URL/POCKET_IC_SERVER_URL, set POCKET_IC_BIN, or run a PocketIC-backed test once to download it.",
+                binary_path.display()
+            );
+        }
+
+        let mut last_error = String::new();
+        for attempt in 1..=startup_retries {
+            let port_file = std::env::temp_dir().join(format!(
+                "pocket_ic_agent_wallet_{}_{}.port",
+                std::process::id(),
+                attempt
+            ));
+            let _ = std::fs::remove_file(&port_file);
+
+            let mut cmd = Command::new(&binary_path);
+            cmd.arg("--port-file").arg(&port_file);
+            cmd.arg("--ttl").arg(ttl_secs.to_string());
+            #[cfg(unix)]
+            {
+                use std::os::unix::process::CommandExt;
+                cmd.process_group(0);
+            }
+
+            let mut child = match cmd.spawn() {
+                Ok(child) => child,
+                Err(error) => {
+                    last_error = format!(
+                        "attempt {attempt}/{startup_retries}: failed to spawn {}: {error}",
+                        binary_path.display()
+                    );
+                    continue;
+                }
+            };
+
+            let deadline = Instant::now() + timeout;
+            let mut started_url: Option<Url> = None;
+
+            while Instant::now() < deadline {
+                if let Ok(port_string) = std::fs::read_to_string(&port_file) {
+                    if let Ok(port) = port_string.trim().parse::<u16>() {
+                        started_url = Some(
+                            Url::parse(&format!("http://127.0.0.1:{port}/"))
+                                .expect("pocketic server url should parse"),
+                        );
+                        break;
+                    }
+                }
+
+                match child.try_wait() {
+                    Ok(Some(status)) => {
+                        last_error = format!(
+                            "attempt {attempt}/{startup_retries}: pocket-ic server exited early with status {status}"
+                        );
+                        break;
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        last_error = format!(
+                            "attempt {attempt}/{startup_retries}: failed to poll pocket-ic server process: {error}"
+                        );
+                        break;
+                    }
+                }
+
+                std::thread::sleep(Duration::from_millis(25));
+            }
+
+            if let Some(url) = started_url {
+                return url;
+            }
+
+            if last_error.is_empty() {
+                last_error = format!(
+                    "attempt {attempt}/{startup_retries}: timeout waiting {}s for pocket-ic server port file {}",
+                    timeout_secs,
+                    port_file.display()
+                );
+            }
+
+            let _ = child.kill();
+            let _ = child.wait();
+            std::thread::sleep(Duration::from_millis(150 * attempt as u64));
+        }
+
+        panic!(
+            "failed to start shared PocketIC server after {startup_retries} attempts: {last_error}"
+        );
+    })
+}
 
 pub fn principal(seed: u8) -> Principal {
     Principal::self_authenticating([seed; 32])
@@ -74,6 +204,7 @@ pub fn setup_canister_with_config(
     config: Option<RuntimeConfigInput>,
 ) -> (PocketIc, Principal) {
     let pic = PocketIcBuilder::new()
+        .with_server_url(shared_pocket_ic_server_url().clone())
         .with_application_subnet()
         .with_ii_subnet()
         .build();

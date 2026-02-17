@@ -80,7 +80,14 @@ Current real-http e2e still includes a local signing shortcut:
   - Validation:
     - `cargo test --test e2e_x402_real_http -- --ignored --nocapture --test-threads 1`
 
-- [ ] `TM-X402-04` Facilitator Verify/Settle Realism Upgrade
+- [x] `TM-X402-04` Facilitator Verify/Settle Realism Upgrade
+  - Status:
+    - Started: `2026-02-17T09:42:11Z`
+    - Completed: `2026-02-17T09:45:35Z`
+  - Note:
+    - Hardened `tests/e2e_x402_real_http.rs` facilitator mock contract: `/verify` now deterministically rejects missing/malformed canister headers and unsupported capability tuples.
+    - Added `/settle` dependency on prior successful `/verify` for the exact same request artifacts via a one-shot verified-request cache, returning explicit `unverified_payment` on direct/unverified settle attempts.
+    - Extended real-http scenario assertions to prove negative paths return explicit `BAD_REQUEST` and keep recipient token balance unchanged before valid paid retry settlement.
   - Context:
     - Facilitator mock currently trusts client-provided payload shape.
   - Deliverables:
@@ -93,7 +100,14 @@ Current real-http e2e still includes a local signing shortcut:
     - Positive path settles and updates token balance.
     - Negative path returns explicit `BAD_REQUEST` and no balance change.
 
-- [ ] `TM-X402-05` Policy Gate Proving Tests (Critical)
+- [x] `TM-X402-05` Policy Gate Proving Tests (Critical)
+  - Status:
+    - Started: `2026-02-17T09:48:12Z`
+    - Completed: `2026-02-17T09:51:20Z`
+  - Note:
+    - Added `tests/e2e_x402_real_http.rs` assertions proving `build_x402_payment_header` is blocked pre-approval when policy escalation requires human approval.
+    - Added nonce replay scenario in the real-http flow by submitting a second request and reusing the first request nonce, asserting deterministic `x402_nonce_replay`.
+    - Strengthened audit assertions to prove policy/approval events precede the final `x402_paid_and_delivered` terminal transition event.
   - Context:
     - User intent: policy checks must be the required step for payment execution.
   - Deliverables:

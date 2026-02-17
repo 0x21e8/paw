@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
+
+mode="${AGENT_WALLET_PRE_PUSH_MODE:-full}"
+run_ignored="${AGENT_WALLET_PRE_PUSH_RUN_IGNORED_E2E:-0}"
+
+echo "pre-push: running ${mode} local validation gate"
+if [[ "${run_ignored}" == "1" ]]; then
+  "${PROJECT_ROOT}/scripts/validate.sh" "${mode}" --run-ignored-e2e
+else
+  "${PROJECT_ROOT}/scripts/validate.sh" "${mode}"
+fi

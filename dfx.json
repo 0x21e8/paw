@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "canisters": {
+    "backend": {
+      "type": "custom",
+      "candid": "agent-wallet.did",
+      "wasm": "target/wasm32-unknown-unknown/release/backend.wasm",
+      "build": [
+        "cargo build -p backend --target wasm32-unknown-unknown --release --manifest-path Cargo.toml"
+      ]
+    },
+    "frontend": {
+      "type": "assets",
+      "source": [
+        "frontend/dist"
+      ],
+      "build": [
+        "npm --prefix frontend install",
+        "npm --prefix frontend run build"
+      ]
+    }
+  }
+}

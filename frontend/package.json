@@ -7,6 +7,7 @@
     "check:node": "bash ../scripts/run-with-node.sh true",
     "dev": "bash ../scripts/run-with-node.sh vite",
     "generate": "bash ../scripts/run-with-node.sh icp-bindgen --did-file ../agent-wallet.did --out-dir ./src/backend/api",
+    "test": "bash ../scripts/run-with-node.sh tsc -b --pretty false",
     "build": "bash ../scripts/run-with-node.sh sh -c 'tsc -b && vite build'",
     "preview": "bash ../scripts/run-with-node.sh vite preview"
   },

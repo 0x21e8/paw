@@ -33,3 +33,33 @@ frontend/src/backend/api/
 # agent-wallet sdk
 agent-wallet-sdk/node_modules/
 agent-wallet-sdk/dist/
+
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+dev-debug.log
+
+# local validation artifacts
+target/llvm-cov/
+mutants.out/
+# Dependency directories
+# Environment variables
+# Editor directories and files
+.idea
+.vscode
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+# OS specific
+
+# Task files
+# tasks.json
+# tasks/ 
+
+# Taskmaster artifacts
+.taskmaster/

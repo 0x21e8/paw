@@ -1,41 +1,216 @@
-import React, { useEffect, useState, useCallback } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import { useWallet } from "../lib/AuthContext";
 import { formatNs, truncate, statusLabel, statusBadge } from "../lib/format";
-import { IconCheck, IconX } from "../components/Icons";
+import { IconCheck, IconList, IconX } from "../components/Icons";
+
+type Variant = Record<string, null> | string;
+
+type PendingApprovalItem = {
+  request_id: string;
+  agent_principal: any;
+  updated_at_ns: bigint | number;
+  created_at_ns: bigint | number;
+};
+
+type ListPendingApprovalsResponse = {
+  items: PendingApprovalItem[];
+  total: bigint | number;
+};
+
+type WalletRequest = {
+  id: string;
+  wallet_id: string;
+  agent_principal: any;
+  status: Variant;
+  policy_decision: Variant;
+  created_at_ns: bigint | number;
+  updated_at_ns: bigint | number;
+  explanation: string;
+  intent: any;
+  policy_explain?: { reason_code?: string };
+};
+
+type ListWalletRequestsResponse = {
+  items: WalletRequest[];
+  total: bigint | number;
+};
+
+type AuditEvent = {
+  reason_code: string;
+  timestamp_ns: bigint | number;
+};
+
+type GetRequestResponse = {
+  request: WalletRequest;
+  audit_events: AuditEvent[];
+  audit_events_total: bigint | number;
+};
+
+type ApprovalHistoryItem = WalletRequest & {
+  wallet_label: string;
+  approval_decision: "Approved" | "Rejected";
+  decision_at_ns: bigint | number;
+};
+
+const DEFAULT_PAGE = [{ limit: [100n], offset: [] }];
+
+function variantKey(value: Variant | undefined | null): string {
+  if (!value) return "";
+  return typeof value === "string" ? value : Object.keys(value)[0] ?? "";
+}
+
+function toBigInt(value: bigint | number | string | undefined | null): bigint {
+  if (typeof value === "bigint") return value;
+  if (typeof value === "number") return BigInt(Math.trunc(value));
+  if (typeof value === "string" && value.length > 0) return BigInt(value);
+  return 0n;
+}
+
+function principalToText(principal: any): string {
+  return principal?.toText?.() ?? String(principal);
+}
+
+function fallbackApprovalDecision(status: Variant): "Approved" | "Rejected" | null {
+  const key = variantKey(status);
+  if (key === "Rejected") return "Rejected";
+  if (key === "PendingApproval" || key === "Created" || key === "Cancelled") return null;
+  return "Approved";
+}
 
 export function ApprovalsPage() {
-  const { call } = useWallet();
-  const [approvals, setApprovals] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [expanded, setExpanded] = useState<string | null>(null);
+  const { call, wallets } = useWallet();
+
+  const [pendingApprovals, setPendingApprovals] = useState<PendingApprovalItem[]>([]);
+  const [approvalHistory, setApprovalHistory] = useState<ApprovalHistoryItem[]>([]);
+
+  const [loadingPending, setLoadingPending] = useState(true);
+  const [loadingHistory, setLoadingHistory] = useState(true);
+  const [pendingError, setPendingError] = useState<string | null>(null);
+  const [historyError, setHistoryError] = useState<string | null>(null);
+
+  const [expandedRequestId, setExpandedRequestId] = useState<string | null>(null);
   const [expandedDetail, setExpandedDetail] = useState<any>(null);
   const [actionInFlight, setActionInFlight] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
+  const loadPendingApprovals = useCallback(async () => {
+    setLoadingPending(true);
+    setPendingError(null);
     try {
-      const res = await call("list_pending_approvals", [{ limit: [100n], offset: [] }]);
-      setApprovals(res.items);
+      const res = await call<ListPendingApprovalsResponse>("list_pending_approvals", DEFAULT_PAGE);
+      setPendingApprovals(res.items ?? []);
     } catch (e) {
-      console.warn("Could not load approvals:", e);
+      console.warn("Could not load pending approvals:", e);
+      setPendingApprovals([]);
+      setPendingError("Could not load pending approvals.");
     } finally {
-      setLoading(false);
+      setLoadingPending(false);
     }
   }, [call]);
 
-  useEffect(() => { load(); }, [load]);
+  const loadApprovalHistory = useCallback(async () => {
+    setLoadingHistory(true);
+    setHistoryError(null);
+
+    if (wallets.length === 0) {
+      setApprovalHistory([]);
+      setLoadingHistory(false);
+      return;
+    }
+
+    try {
+      const responses = await Promise.all(
+        wallets.map((wallet) =>
+          call<ListWalletRequestsResponse>("list_wallet_requests", wallet.wallet_id, DEFAULT_PAGE)
+        )
+      );
+
+      const candidates = responses
+        .flatMap((response, index) => {
+          const wallet = wallets[index];
+          return (response.items ?? []).map((request) => ({
+            ...request,
+            wallet_label: wallet.label,
+          }));
+        })
+        .filter((request) => {
+          const decision = variantKey(request.policy_decision);
+          return decision === "Escalate" && variantKey(request.status) !== "PendingApproval";
+        });
+
+      const resolvedHistory = await Promise.all(
+        candidates.map(async (candidate) => {
+          try {
+            const detail = await call<GetRequestResponse>("get_request", candidate.id);
+            const approvalEvent = (detail.audit_events ?? []).find(
+              (event) =>
+                event.reason_code === "approval_approved" ||
+                event.reason_code === "approval_rejected"
+            );
+
+            if (approvalEvent) {
+              return {
+                ...candidate,
+                approval_decision:
+                  approvalEvent.reason_code === "approval_rejected"
+                    ? "Rejected"
+                    : "Approved",
+                decision_at_ns: approvalEvent.timestamp_ns,
+              } satisfies ApprovalHistoryItem;
+            }
+          } catch (detailError) {
+            console.warn(`Could not load audit trail for request ${candidate.id}:`, detailError);
+          }
+
+          const fallback = fallbackApprovalDecision(candidate.status);
+          if (!fallback) {
+            return null;
+          }
+
+          return {
+            ...candidate,
+            approval_decision: fallback,
+            decision_at_ns: candidate.updated_at_ns,
+          } satisfies ApprovalHistoryItem;
+        })
+      );
+
+      const historyItems = resolvedHistory
+        .filter((item): item is ApprovalHistoryItem => item !== null)
+        .sort((left, right) => {
+          const leftTime = toBigInt(left.decision_at_ns);
+          const rightTime = toBigInt(right.decision_at_ns);
+          if (leftTime === rightTime) return 0;
+          return rightTime > leftTime ? 1 : -1;
+        });
+
+      setApprovalHistory(historyItems);
+    } catch (e) {
+      console.warn("Could not load approval history:", e);
+      setApprovalHistory([]);
+      setHistoryError("Could not load approval history.");
+    } finally {
+      setLoadingHistory(false);
+    }
+  }, [call, wallets]);
+
+  useEffect(() => {
+    void loadPendingApprovals();
+    void loadApprovalHistory();
+  }, [loadApprovalHistory, loadPendingApprovals]);
 
   async function handleExpand(requestId: string) {
-    if (expanded === requestId) {
-      setExpanded(null);
+    if (expandedRequestId === requestId) {
+      setExpandedRequestId(null);
       setExpandedDetail(null);
       return;
     }
+
     try {
-      const res = await call("get_request", requestId);
+      const res = await call<{ request: WalletRequest }>("get_request", requestId);
       setExpandedDetail(res.request);
-      setExpanded(requestId);
+      setExpandedRequestId(requestId);
     } catch (e) {
-      console.warn("Could not load request:", e);
+      console.warn("Could not load request details:", e);
     }
   }
 
@@ -43,12 +218,11 @@ export function ApprovalsPage() {
     setActionInFlight(requestId);
     try {
       await call("submit_request_approval", requestId, { [decision]: null });
-      // Remove from list after approval/rejection
-      setApprovals((prev) => prev.filter((a) => a.request_id !== requestId));
-      if (expanded === requestId) {
-        setExpanded(null);
+      if (expandedRequestId === requestId) {
+        setExpandedRequestId(null);
         setExpandedDetail(null);
       }
+      await Promise.all([loadPendingApprovals(), loadApprovalHistory()]);
     } catch (e) {
       console.warn("Failed to submit decision:", e);
     } finally {
@@ -60,17 +234,28 @@ export function ApprovalsPage() {
     <div>
       <div className="page-header animate-in">
         <h1>Approvals</h1>
-        <p>Review and approve pending agent wallet requests</p>
+        <p>Review pending approvals and decision history in one place.</p>
       </div>
 
-      <div className="card animate-in stagger-1">
-        {loading ? (
+      <div className="card animate-in stagger-1" style={{ marginBottom: "var(--space-6)" }}>
+        <div className="card-header">
+          <h2>Pending Approvals</h2>
+          <button className="btn btn-ghost btn-sm" onClick={loadPendingApprovals} disabled={loadingPending}>
+            Refresh
+          </button>
+        </div>
+        {pendingError && (
+          <div className="card-body" style={{ color: "var(--danger)" }}>
+            {pendingError}
+          </div>
+        )}
+        {loadingPending ? (
           <div className="card-body">
             {[1, 2, 3].map((i) => (
               <div key={i} className="skeleton" style={{ height: 56, marginBottom: 8 }} />
             ))}
           </div>
-        ) : approvals.length === 0 ? (
+        ) : pendingApprovals.length === 0 ? (
           <div className="empty-state">
             <IconCheck style={{ width: 48, height: 48 }} />
             <h3>All caught up</h3>
@@ -88,7 +273,7 @@ export function ApprovalsPage() {
                 </tr>
               </thead>
               <tbody>
-                {approvals.map((item) => (
+                {pendingApprovals.map((item) => (
                   <React.Fragment key={item.request_id}>
                     <tr>
                       <td>
@@ -102,12 +287,10 @@ export function ApprovalsPage() {
                       </td>
                       <td>
                         <code className="mono" style={{ fontSize: "var(--text-xs)", color: "var(--text-secondary)" }}>
-                          {truncate(item.agent_principal.toText?.() ?? String(item.agent_principal), 8, 5)}
+                          {truncate(principalToText(item.agent_principal), 8, 5)}
                         </code>
                       </td>
-                      <td style={{ color: "var(--text-tertiary)" }}>
-                        {formatNs(item.created_at_ns)}
-                      </td>
+                      <td style={{ color: "var(--text-tertiary)" }}>{formatNs(item.created_at_ns)}</td>
                       <td style={{ textAlign: "right" }}>
                         <div style={{ display: "flex", gap: "var(--space-2)", justifyContent: "flex-end" }}>
                           <button
@@ -129,10 +312,93 @@ export function ApprovalsPage() {
                         </div>
                       </td>
                     </tr>
-
-                    {expanded === item.request_id && expandedDetail && (
+                    {expandedRequestId === item.request_id && expandedDetail && (
                       <tr>
                         <td colSpan={4} style={{ padding: 0 }}>
+                          <RequestDetail request={expandedDetail} />
+                        </td>
+                      </tr>
+                    )}
+                  </React.Fragment>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      <div className="card animate-in stagger-2">
+        <div className="card-header">
+          <h2>Approval History</h2>
+          <button className="btn btn-ghost btn-sm" onClick={loadApprovalHistory} disabled={loadingHistory}>
+            Refresh
+          </button>
+        </div>
+        {historyError && (
+          <div className="card-body" style={{ color: "var(--danger)" }}>
+            {historyError}
+          </div>
+        )}
+        {loadingHistory ? (
+          <div className="card-body">
+            {[1, 2, 3].map((i) => (
+              <div key={i} className="skeleton" style={{ height: 44, marginBottom: 8 }} />
+            ))}
+          </div>
+        ) : approvalHistory.length === 0 ? (
+          <div className="empty-state">
+            <IconList style={{ width: 48, height: 48 }} />
+            <h3>No decisions yet</h3>
+            <p>Approved and rejected escalated requests will appear here.</p>
+          </div>
+        ) : (
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Request ID</th>
+                  <th>Wallet</th>
+                  <th>Agent</th>
+                  <th>Decision</th>
+                  <th>Updated</th>
+                </tr>
+              </thead>
+              <tbody>
+                {approvalHistory.map((item) => (
+                  <React.Fragment key={item.id}>
+                    <tr>
+                      <td>
+                        <button
+                          className="address"
+                          onClick={() => handleExpand(item.id)}
+                          style={{ border: "none", background: "none", cursor: "pointer", fontFamily: "var(--font-mono)", fontSize: "var(--text-xs)", color: "var(--text-accent)" }}
+                        >
+                          {truncate(item.id, 8, 6)}
+                        </button>
+                      </td>
+                      <td>
+                        <div style={{ display: "grid", gap: 2 }}>
+                          <span>{item.wallet_label}</span>
+                          <code className="mono" style={{ fontSize: "var(--text-xs)", color: "var(--text-tertiary)" }}>
+                            {truncate(item.wallet_id, 8, 6)}
+                          </code>
+                        </div>
+                      </td>
+                      <td>
+                        <code className="mono" style={{ fontSize: "var(--text-xs)", color: "var(--text-secondary)" }}>
+                          {truncate(principalToText(item.agent_principal), 8, 5)}
+                        </code>
+                      </td>
+                      <td>
+                        <span className={`badge badge-${statusBadge(item.approval_decision)}`}>
+                          {statusLabel(item.approval_decision)}
+                        </span>
+                      </td>
+                      <td style={{ color: "var(--text-tertiary)" }}>{formatNs(item.decision_at_ns)}</td>
+                    </tr>
+                    {expandedRequestId === item.id && expandedDetail && (
+                      <tr>
+                        <td colSpan={5} style={{ padding: 0 }}>
                           <RequestDetail request={expandedDetail} />
                         </td>
                       </tr>
@@ -148,41 +414,46 @@ export function ApprovalsPage() {
   );
 }
 
-function RequestDetail({ request }: { request: any }) {
-  const intent = request.intent;
-  const evmKey = Object.keys(intent.evm)[0];
-  const evmData = intent.evm[evmKey];
+function RequestDetail({ request }: { request: WalletRequest }) {
+  const evm = request.intent?.evm ?? {};
+  const evmKey = Object.keys(evm)[0] ?? "Unknown";
+  const evmData = evm[evmKey] ?? {};
 
   return (
-    <div style={{
-      background: "var(--bg-root)",
-      padding: "var(--space-5) var(--space-6)",
-      borderTop: "1px solid var(--border-subtle)",
-      display: "grid",
-      gridTemplateColumns: "1fr 1fr",
-      gap: "var(--space-4)",
-    }}>
+    <div
+      style={{
+        background: "var(--bg-root)",
+        padding: "var(--space-5) var(--space-6)",
+        borderTop: "1px solid var(--border-subtle)",
+        display: "grid",
+        gridTemplateColumns: "1fr 1fr",
+        gap: "var(--space-4)",
+      }}
+    >
       <DetailField label="Wallet ID" value={request.wallet_id ?? "—"} mono />
+      <DetailField label="Status" value={statusLabel(request.status)} badge={statusBadge(request.status)} />
       <DetailField label="Intent Type" value={evmKey} />
-      <DetailField label="Chain" value={`evm:${intent.chain_id}`} />
-      <DetailField label="Method" value={intent.method} mono />
+      <DetailField label="Chain" value={`evm:${request.intent?.chain_id ?? "—"}`} />
+      <DetailField label="Method" value={request.intent?.method ?? "—"} mono />
       {evmData.to && <DetailField label="To" value={evmData.to} mono />}
       {evmData.amount && <DetailField label="Amount" value={evmData.amount} mono />}
       {evmData.token && <DetailField label="Token" value={typeof evmData.token === "object" ? evmData.token[0] ?? "native" : evmData.token} mono />}
       {evmData.spender && <DetailField label="Spender" value={evmData.spender} mono />}
       {evmData.calldata && <DetailField label="Calldata" value={truncate(evmData.calldata, 12, 8)} mono />}
-      <DetailField label="Explanation" value={request.explanation} span2 />
-      <DetailField
-        label="Policy Decision"
-        value={Object.keys(request.policy_decision)[0]}
-        badge={statusBadge(request.policy_decision)}
-      />
+      <DetailField label="Explanation" value={request.explanation ?? "—"} span2 />
+      <DetailField label="Policy Decision" value={variantKey(request.policy_decision)} badge={statusBadge(request.policy_decision)} />
       <DetailField label="Reason" value={request.policy_explain?.reason_code ?? "—"} mono />
     </div>
   );
 }
 
-function DetailField({ label, value, mono, span2, badge }: {
+function DetailField({
+  label,
+  value,
+  mono,
+  span2,
+  badge,
+}: {
   label: string;
   value: string;
   mono?: boolean;
@@ -197,12 +468,14 @@ function DetailField({ label, value, mono, span2, badge }: {
       {badge ? (
         <span className={`badge badge-${badge}`}>{value}</span>
       ) : (
-        <div style={{
-          fontSize: "var(--text-sm)",
-          color: "var(--text-primary)",
-          fontFamily: mono ? "var(--font-mono)" : undefined,
-          wordBreak: "break-all",
-        }}>
+        <div
+          style={{
+            fontSize: "var(--text-sm)",
+            color: "var(--text-primary)",
+            fontFamily: mono ? "var(--font-mono)" : undefined,
+            wordBreak: "break-all",
+          }}
+        >
           {value}
         </div>
       )}

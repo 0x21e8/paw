@@ -82,15 +82,6 @@ export function AppShell() {
           Wallets
         </NavLink>
         <NavLink
-          to="/requests"
-          className={({ isActive }) =>
-            `sidebar-link ${isActive ? "active" : ""}`
-          }
-        >
-          <IconList />
-          Requests
-        </NavLink>
-        <NavLink
           to="/approvals"
           className={({ isActive }) =>
             `sidebar-link ${isActive ? "active" : ""}`

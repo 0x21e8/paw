@@ -6,7 +6,6 @@ import { AppShell } from "./components/AppShell";
 import { DashboardPage } from "./pages/DashboardPage";
 import { PoliciesPage } from "./pages/PoliciesPage";
 import { WalletsPage } from "./pages/WalletsPage";
-import { RequestsPage } from "./pages/RequestsPage";
 import { ApprovalsPage } from "./pages/ApprovalsPage";
 import { AuditPage } from "./pages/AuditPage";
 
@@ -60,7 +59,6 @@ export function AuthGate() {
       <Route element={<AppShell />}>
         <Route index element={<DashboardPage />} />
         <Route path="wallets" element={<WalletsPage />} />
-        <Route path="requests" element={<RequestsPage />} />
         <Route path="policies" element={<PoliciesPage />} />
         <Route path="approvals" element={<ApprovalsPage />} />
         <Route path="audit" element={<AuditPage />} />

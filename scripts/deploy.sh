@@ -408,6 +408,9 @@ if [[ -n "${init_args_file}" ]]; then
   fi
 fi
 
+echo "Checking Node.js version for frontend build tooling..."
+"${PROJECT_ROOT}/scripts/run-with-node.sh" true
+
 if [[ "${environment}" == "playground" ]]; then
   deploy_playground_with_dfx
   exit 0

@@ -30,6 +30,9 @@ This project uses `icp-cli` as the default canister toolchain.
 
 - Rust toolchain with `wasm32-unknown-unknown` target.
 - `icp-cli` installed and available on `PATH`.
+- Node.js `20.19.0+` (Vite 7 and SDK tests rely on Node 20 features).
+
+Use `nvm use` in the repository root to select the pinned Node.js version from `.nvmrc`.
 
 ## Common Commands
 

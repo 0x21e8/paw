@@ -20,7 +20,11 @@
     "skill"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.json",
-    "test": "npm run build && node --test test/*.test.mjs"
+    "check:node": "bash ../scripts/run-with-node.sh true",
+    "build": "bash ../scripts/run-with-node.sh tsc -p tsconfig.json",
+    "test": "bash ../scripts/run-with-node.sh sh -c 'tsc -p tsconfig.json && node --test test/*.test.mjs'"
+  },
+  "engines": {
+    "node": "^20.19.0 || >=22.12.0"
   }
 }

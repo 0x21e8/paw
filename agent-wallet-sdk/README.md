@@ -15,6 +15,10 @@ TypeScript SDK for the Agent Wallet ICP canister.
 - Optional MCP adapter (`createMcpToolServer`)
 - Reusable skill bundle in `./skill`
 
+## Prerequisites
+
+- Node.js `20.19.0+`
+
 ## Quickstart
 
 ```ts

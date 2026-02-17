@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { IconCopy, IconWallet } from "../components/Icons";
 import { useWallet } from "../lib/AuthContext";
 import { copyToClipboard, truncate } from "../lib/format";
@@ -209,10 +209,6 @@ export function DashboardPage() {
     navigate(`/wallets?openInviteFor=${walletId}`);
   };
 
-  const openApprovalsPage = () => {
-    navigate("/approvals");
-  };
-
   return (
     <div>
       <div className="page-header animate-in">
@@ -276,17 +272,7 @@ export function DashboardPage() {
                 )}
               </div>
             </div>
-            <div style={{ display: "grid", gap: "var(--space-2)", justifyItems: "end" }}>
-              <span className="badge badge-info">{balance.chainName}</span>
-              <button className="btn btn-ghost btn-sm" onClick={openApprovalsPage}>
-                Open approvals:{" "}
-                {openApprovals.status === "ready"
-                  ? openApprovals.total
-                  : openApprovals.status === "error"
-                    ? "—"
-                    : "..."}
-              </button>
-            </div>
+            <span className="badge badge-info">{balance.chainName}</span>
           </div>
 
           {selectedWallet ? (
@@ -335,21 +321,20 @@ export function DashboardPage() {
               </div>
 
               <div style={{ justifySelf: "start" }}>
-                <div style={{ fontSize: "var(--text-xs)", color: "var(--text-tertiary)", marginBottom: "var(--space-2)" }}>
+                <div
+                  style={{
+                    fontSize: "var(--text-xs)",
+                    color: "var(--text-tertiary)",
+                    textTransform: "uppercase",
+                    letterSpacing: "0.06em",
+                    fontWeight: 500,
+                    marginBottom: "var(--space-2)",
+                  }}
+                >
                   Address
                 </div>
                 <div style={{ display: "flex", alignItems: "center", gap: "var(--space-3)", flexWrap: "wrap" }}>
-                  <code
-                    className="mono"
-                    style={{
-                      fontFamily: "var(--font-mono)",
-                      fontSize: "var(--text-3xl)",
-                      lineHeight: 1.15,
-                      letterSpacing: "-0.02em",
-                    }}
-                  >
-                    {truncate(selectedWallet.evm_address, 8, 6)}
-                  </code>
+                  <code className="mono">{truncate(selectedWallet.evm_address, 8, 6)}</code>
                   <button
                     className="btn btn-ghost btn-icon btn-sm"
                     onClick={() => void handleCopyAddress()}
@@ -432,6 +417,32 @@ export function DashboardPage() {
                 </div>
               )}
             </div>
+          )}
+        </div>
+      </div>
+
+      <div className="stat-grid" style={{ marginTop: "var(--space-6)" }}>
+        <div className="stat-card animate-in stagger-2">
+          <div className="stat-label">Open Approvals</div>
+          <div
+            className="stat-value"
+            style={{
+              color:
+                openApprovals.status === "ready" && openApprovals.total > 0
+                  ? "var(--warning)"
+                  : undefined,
+            }}
+          >
+            {openApprovals.status === "ready"
+              ? openApprovals.total
+              : openApprovals.status === "error"
+                ? "—"
+                : "..."}
+          </div>
+          {openApprovals.status === "ready" && openApprovals.total > 0 && (
+            <Link to="/approvals" style={{ fontSize: "var(--text-xs)" }}>
+              Review now &rarr;
+            </Link>
           )}
         </div>
       </div>

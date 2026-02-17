@@ -410,3 +410,64 @@ fn legacy_agent_policy_binding_input_requires_explicit_wallet_binding() {
         RequestStatus::Approved
     );
 }
+
+#[test]
+fn get_wallet_policy_binding_allows_owner_and_bound_agent_but_rejects_controller() {
+    let controller = principal(42);
+    let owner = principal(10);
+    let bound_agent = principal(11);
+    let (pic, canister_id) = setup_canister(vec![principal(9)], controller);
+
+    let policy_id = create_policy(
+        &pic,
+        canister_id,
+        controller,
+        owner,
+        allow_transfer_spec(100, false),
+    );
+    let wallet = register_user_and_create_wallet(&pic, canister_id, owner, bound_agent, "wallet");
+    let expected_binding =
+        bind_wallet_policy(&pic, canister_id, owner, &wallet.wallet_id, vec![policy_id]);
+
+    let owner_binding: ApiResult<backend::domain::policy::WalletPolicyBinding> = query_call(
+        &pic,
+        canister_id,
+        owner,
+        "get_wallet_policy_binding",
+        encode_one(wallet.wallet_id.clone()).expect("wallet id should encode"),
+    );
+    assert_eq!(
+        owner_binding
+            .expect("owner should read wallet policy binding")
+            .policy_ids,
+        expected_binding.policy_ids
+    );
+
+    let bound_agent_binding: ApiResult<backend::domain::policy::WalletPolicyBinding> = query_call(
+        &pic,
+        canister_id,
+        bound_agent,
+        "get_wallet_policy_binding",
+        encode_one(wallet.wallet_id.clone()).expect("wallet id should encode"),
+    );
+    assert_eq!(
+        bound_agent_binding
+            .expect("bound wallet agent should read wallet policy binding")
+            .policy_ids,
+        expected_binding.policy_ids
+    );
+
+    let controller_binding: ApiResult<backend::domain::policy::WalletPolicyBinding> = query_call(
+        &pic,
+        canister_id,
+        controller,
+        "get_wallet_policy_binding",
+        encode_one(wallet.wallet_id).expect("wallet id should encode"),
+    );
+    assert_eq!(
+        controller_binding
+            .expect_err("controller should not bypass wallet policy binding access")
+            .reason_code,
+        "unauthorized_wallet_owner"
+    );
+}

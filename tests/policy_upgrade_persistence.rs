@@ -146,7 +146,7 @@ fn policy_binding_and_window_state_survive_upgrade() {
     let persisted_binding: ApiResult<backend::domain::policy::WalletPolicyBinding> = query_call(
         &pic,
         canister_id,
-        controller,
+        owner,
         "get_wallet_policy_binding",
         encode_one(wallet.wallet_id.clone()).expect("wallet id should encode"),
     );
@@ -246,7 +246,7 @@ fn upgrade_decode_failure_preserves_state_and_allows_recovery_upgrade() {
     let binding_after_failure: ApiResult<backend::domain::policy::WalletPolicyBinding> = query_call(
         &pic,
         canister_id,
-        controller,
+        owner,
         "get_wallet_policy_binding",
         encode_one(wallet.wallet_id.clone()).expect("wallet id should encode"),
     );

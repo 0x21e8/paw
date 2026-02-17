@@ -7,7 +7,9 @@ use backend::api::dto::{
 };
 use backend::config::RuntimeConfigInput;
 use candid::encode_one;
-use support::{principal, query_call, setup_canister_with_config, update_call};
+use support::{
+    link_wallet_agent_via_invite, principal, query_call, setup_canister_with_config, update_call,
+};
 
 #[test]
 fn two_users_can_register_and_list_only_their_own_wallets() {
@@ -23,6 +25,7 @@ fn two_users_can_register_and_list_only_their_own_wallets() {
 
     let user_a = principal(10);
     let user_b = principal(11);
+    let wallet_b_agent = principal(12);
 
     let registered_a: ApiResult<RegisterUserResponse> = update_call(
         &pic,
@@ -100,6 +103,14 @@ fn two_users_can_register_and_list_only_their_own_wallets() {
         .expect("create wallet input should encode"),
     );
     let wallet_b = wallet_b.expect("wallet creation should succeed").wallet;
+    let _claimed_wallet_b_agent = link_wallet_agent_via_invite(
+        &pic,
+        canister_id,
+        user_b,
+        wallet_b_agent,
+        &wallet_b.wallet_id,
+        1_000_000,
+    );
 
     let listed_a: ListWalletsResponse = query_call(
         &pic,
@@ -150,6 +161,31 @@ fn two_users_can_register_and_list_only_their_own_wallets() {
     );
     let err = cross_tenant_lookup.expect_err("cross-tenant wallet read should fail");
     assert_eq!(err.reason_code, "unauthorized_wallet_owner");
+
+    let bound_agent_lookup: ApiResult<GetWalletResponse> = query_call(
+        &pic,
+        canister_id,
+        wallet_b_agent,
+        "get_wallet",
+        encode_one(wallet_b.wallet_id.clone()).expect("wallet id should encode"),
+    );
+    let bound_agent_lookup = bound_agent_lookup.expect("bound wallet agent should read wallet");
+    assert_eq!(bound_agent_lookup.wallet.wallet_id, wallet_b.wallet_id);
+    assert_eq!(
+        bound_agent_lookup.wallet.agent_principal,
+        Some(wallet_b_agent)
+    );
+
+    let controller_lookup: ApiResult<GetWalletResponse> = query_call(
+        &pic,
+        canister_id,
+        controller,
+        "get_wallet",
+        encode_one(wallet_b.wallet_id).expect("wallet id should encode"),
+    );
+    let controller_lookup =
+        controller_lookup.expect_err("controller should not bypass wallet read");
+    assert_eq!(controller_lookup.reason_code, "unauthorized_wallet_owner");
 }
 
 #[test]

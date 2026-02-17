@@ -2141,9 +2141,7 @@ pub(crate) fn get_wallet_policy_binding_internal(
     wallet_id: String,
 ) -> ApiResult<WalletPolicyBinding> {
     validate_client_provided_id("wallet_id", &wallet_id)?;
-    if !is_caller_controller(caller) {
-        ensure_wallet_owner(caller, &wallet_id)?;
-    }
+    ensure_wallet_owner_or_active_bound_agent(caller, &wallet_id)?;
     store::get_wallet_policy_binding(&wallet_id).ok_or_else(|| {
         ApiError::new(
             ReasonCode::policy_binding_not_found(&wallet_id),
@@ -2915,20 +2913,7 @@ pub(crate) fn get_wallet_internal(
 ) -> ApiResult<GetWalletResponse> {
     ensure_non_anonymous_principal(caller, "caller")?;
     validate_client_provided_id("wallet_id", &wallet_id)?;
-
-    let Some(wallet) = store::get_wallet(&wallet_id) else {
-        return Err(ApiError::new(
-            ReasonCode::WALLET_NOT_FOUND,
-            format!("wallet {wallet_id} not found"),
-        ));
-    };
-
-    if wallet.owner_principal != caller && !is_caller_controller(caller) {
-        return Err(ApiError::new(
-            ReasonCode::UNAUTHORIZED_WALLET_OWNER,
-            "caller is not wallet owner",
-        ));
-    }
+    let wallet = ensure_wallet_owner_or_active_bound_agent(caller, &wallet_id)?;
 
     Ok(GetWalletResponse { wallet })
 }
@@ -2940,20 +2925,7 @@ pub(crate) fn list_wallet_requests_internal(
 ) -> ApiResult<ListWalletRequestsResponse> {
     ensure_non_anonymous_principal(caller, "caller")?;
     validate_client_provided_id("wallet_id", &wallet_id)?;
-
-    let Some(wallet) = store::get_wallet(&wallet_id) else {
-        return Err(ApiError::new(
-            ReasonCode::WALLET_NOT_FOUND,
-            format!("wallet {wallet_id} not found"),
-        ));
-    };
-
-    if wallet.owner_principal != caller && !is_caller_controller(caller) {
-        return Err(ApiError::new(
-            ReasonCode::UNAUTHORIZED_WALLET_OWNER,
-            "caller is not wallet owner",
-        ));
-    }
+    ensure_wallet_owner_or_active_bound_agent(caller, &wallet_id)?;
 
     let all_requests = store::list_requests_by_wallet(&wallet_id);
     let (offset, limit) = resolve_pagination(pagination.as_ref(), DEFAULT_PAGE_LIMIT);

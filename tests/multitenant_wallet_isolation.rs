@@ -509,7 +509,7 @@ fn wallet_scoped_dedup_and_rate_limit_isolation() {
 }
 
 #[test]
-fn list_wallet_requests_is_wallet_scoped_and_owner_enforced() {
+fn list_wallet_requests_is_wallet_scoped_and_owner_or_bound_agent_enforced() {
     let controller = principal(42);
     let owner = principal(10);
     let attacker = principal(11);
@@ -677,14 +677,49 @@ fn list_wallet_requests_is_wallet_scoped_and_owner_enforced() {
     assert_eq!(listed_b.items[0].id, submitted_b.request_id);
     assert_eq!(listed_b.items[0].wallet_id, wallet_b.wallet_id);
 
+    let listed_a_by_bound_agent: ApiResult<ListWalletRequestsResponse> = query_call(
+        &pic,
+        canister_id,
+        agent_a,
+        "list_wallet_requests",
+        candid::encode_args((wallet_a.wallet_id.clone(), Option::<PaginationInput>::None))
+            .expect("list args should encode"),
+    );
+    let listed_a_by_bound_agent =
+        listed_a_by_bound_agent.expect("bound wallet agent should list wallet requests");
+    assert_eq!(listed_a_by_bound_agent.total, 1);
+    assert_eq!(listed_a_by_bound_agent.items[0].id, submitted_a.request_id);
+
+    let wrong_bound_agent: ApiResult<ListWalletRequestsResponse> = query_call(
+        &pic,
+        canister_id,
+        agent_b,
+        "list_wallet_requests",
+        candid::encode_args((wallet_a.wallet_id.clone(), Option::<PaginationInput>::None))
+            .expect("list args should encode"),
+    );
+    let wrong_bound_agent = wrong_bound_agent.expect_err("unbound agent should be rejected");
+    assert_eq!(wrong_bound_agent.reason_code, "unauthorized_wallet_owner");
+
     let unauthorized: ApiResult<ListWalletRequestsResponse> = query_call(
         &pic,
         canister_id,
         attacker,
         "list_wallet_requests",
-        candid::encode_args((wallet_a.wallet_id, Option::<PaginationInput>::None))
+        candid::encode_args((wallet_a.wallet_id.clone(), Option::<PaginationInput>::None))
             .expect("list args should encode"),
     );
     let unauthorized = unauthorized.expect_err("non-owner should be rejected");
     assert_eq!(unauthorized.reason_code, "unauthorized_wallet_owner");
+
+    let controller_view: ApiResult<ListWalletRequestsResponse> = query_call(
+        &pic,
+        canister_id,
+        controller,
+        "list_wallet_requests",
+        candid::encode_args((wallet_a.wallet_id, Option::<PaginationInput>::None))
+            .expect("list args should encode"),
+    );
+    let controller_view = controller_view.expect_err("controller should not bypass wallet scoping");
+    assert_eq!(controller_view.reason_code, "unauthorized_wallet_owner");
 }

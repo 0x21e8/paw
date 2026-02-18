@@ -629,6 +629,15 @@ function resolveCommandId(rawCommand, rawSubcommand) {
     if (rawSubcommand === "list") {
       return "request.list";
     }
+    if (rawSubcommand === "get") {
+      return "request.get";
+    }
+    if (rawSubcommand === "wait") {
+      return "request.wait";
+    }
+    if (rawSubcommand === "resume") {
+      return "request.resume";
+    }
     return "request";
   }
 
@@ -1495,6 +1504,31 @@ function parseWalletBalanceInput(argv, runtime) {
   };
 }
 
+function parseRequestReferenceInput(argv, runtime, options = {}) {
+  const { required = true, commandLabel = "request" } = options;
+  const { values } = parseArgs({
+    args: argv,
+    options: {
+      "request-id": { type: "string" },
+      "wallet-id": { type: "string" },
+      "dedup-key": { type: "string" },
+    },
+  });
+
+  const dedupKey = values["dedup-key"] ?? runtime.dedupKey;
+  const requestId = values["request-id"];
+
+  if (!requestId && required && !dedupKey) {
+    throw new Error(`${commandLabel} requires --request-id or --dedup-key`);
+  }
+
+  return {
+    requestId,
+    walletId: values["wallet-id"],
+    dedupKey,
+  };
+}
+
 function parseRequestListInput(argv, runtime) {
   const { values } = parseArgs({
     args: argv,
@@ -1508,6 +1542,192 @@ function parseRequestListInput(argv, runtime) {
     walletId: values["wallet-id"],
     dedupKey: values["dedup-key"] ?? runtime.dedupKey,
   };
+}
+
+function resolveRequestIdFromReference(policyClient, wallet, input) {
+  return (async () => {
+    if (input.requestId) {
+      return input.requestId;
+    }
+
+    const walletInfo = await wallet.getWalletInfo();
+    const walletId = input.walletId ?? walletInfo.walletId;
+    if (input.walletId && input.walletId !== walletInfo.walletId) {
+      throw new Error("request resolved wallet id does not match --wallet-id");
+    }
+
+    const requestList = await policyClient.listWalletRequests(walletId);
+    const candidates = requestList.items.filter((request) => request.dedupKey === input.dedupKey);
+    if (candidates.length === 0) {
+      throw new Error("request not found for supplied --dedup-key");
+    }
+    if (candidates.length > 1) {
+      throw new Error("request lookup by dedup key is ambiguous");
+    }
+
+    return candidates[0].id;
+  })();
+}
+
+function buildRequestRecoveryResult(requestState) {
+  const status = requestState.request.status;
+  const nextAction = requestNextAction(status);
+
+  return {
+    request: requestState.request,
+    auditEvents: requestState.auditEvents,
+    nextAction,
+    resumable: requestStateIsResumable(status),
+  };
+}
+
+function requestStateIsResumable(status) {
+  return !(
+    status === "Confirmed" ||
+    status === "Failed" ||
+    status === "Cancelled" ||
+    status === "PaymentFailed" ||
+    status === "PaidAndDelivered" ||
+    status === "Rejected"
+  );
+}
+
+function requestNextAction(status) {
+  if (status === "Created" || status === "PendingApproval") {
+    return "request wait";
+  }
+
+  if (status === "Approved") {
+    return "tx submit-network";
+  }
+
+  if (status === "Processing") {
+    return "tx callback-finality";
+  }
+
+  return undefined;
+}
+
+function normalizeUnsignedBigInt(value, label) {
+  const parsed = typeof value === "bigint" ? value : BigInt(String(value));
+  if (parsed < 0n) {
+    throw new Error(`Invalid ${label}: expected a non-negative integer`);
+  }
+
+  return parsed;
+}
+
+function parseRequestResumeInput(argv, runtime) {
+  const { values } = parseArgs({
+    args: argv,
+    options: {
+      "request-id": { type: "string" },
+      "wallet-id": { type: "string" },
+      "dedup-key": { type: "string" },
+      "rpc-url": { type: "string" },
+      "wait-for-approval": { type: "boolean" },
+      "approval-timeout-ms": { type: "string" },
+      "approval-interval-ms": { type: "string" },
+      nonce: { type: "string" },
+      "gas-limit": { type: "string" },
+      "max-fee-per-gas": { type: "string" },
+      "max-priority-fee-per-gas": { type: "string" },
+      header: { type: "string", multiple: true },
+      "tx-hash": { type: "string" },
+      status: { type: "string" },
+      "block-number": { type: "string" },
+      reason: { type: "string" },
+    },
+  });
+
+  const dedupKey = values["dedup-key"] ?? runtime.dedupKey;
+  if (!values["request-id"] && !dedupKey) {
+    throw new Error("request resume requires --request-id or --dedup-key");
+  }
+
+  const hasExecution = Boolean(
+    values.nonce ||
+      values["gas-limit"] ||
+      values["max-fee-per-gas"] ||
+      values["max-priority-fee-per-gas"] ||
+      values["rpc-url"] ||
+      values.header !== undefined ||
+      values["wait-for-approval"],
+  );
+  const hasExecutionEnvelope = Boolean(
+    values.nonce ||
+      values["gas-limit"] ||
+      values["max-fee-per-gas"] ||
+      values["max-priority-fee-per-gas"],
+  );
+  const hasFinality = Boolean(
+    values.status ||
+      values["block-number"] ||
+      values.reason,
+  );
+
+  if (hasFinality && (!values.status || values["block-number"] === undefined)) {
+    throw new Error("request resume finality callback requires --status --block-number");
+  }
+
+  const envelopeOptions = hasExecutionEnvelope ? parseEnvelopeOptions(values) : {};
+  const rpcUrl = values["rpc-url"] ?? runtime.rpcUrl;
+  const headers = parseHeaders(values.header);
+  const waitForApproval = values["wait-for-approval"]
+    ? {
+        timeoutMs: parseOptionalPositiveInteger(
+          values["approval-timeout-ms"],
+          "--approval-timeout-ms",
+        ) ?? runtime.timeoutMs,
+        intervalMs: parseOptionalPositiveInteger(
+          values["approval-interval-ms"],
+          "--approval-interval-ms",
+        ) ?? runtime.pollIntervalMs,
+      }
+    : undefined;
+
+  const finality = hasFinality
+    ? {
+        status: values.status,
+        blockNumber: normalizeUnsignedBigInt(values["block-number"], "--block-number"),
+        reason: values.reason,
+      }
+    : undefined;
+
+  return {
+    requestId: values["request-id"],
+    dedupKey,
+    walletId: values["wallet-id"],
+    hasExecution,
+    hasExecutionEnvelope,
+    requestStatusHash: values["tx-hash"],
+    rpcUrl,
+    envelopeOptions,
+    headers,
+    waitForApproval,
+    finality,
+    finalityStatus: values.status,
+    hasFinality,
+  };
+}
+
+async function waitForRequestState(policyClient, requestId, runtime) {
+  const isSettled = (status) =>
+    status !== "PendingApproval" && status !== "Created";
+  const startedAtMs = Date.now();
+  let requestState = await policyClient.getRequest(requestId);
+
+  while (!isSettled(requestState.request.status)) {
+    if (Date.now() - startedAtMs >= runtime.timeoutMs) {
+      const error = new Error(`request wait timed out for ${requestId}`);
+      throw error;
+    }
+
+    await new Promise((resolve) => setTimeout(resolve, runtime.pollIntervalMs));
+    requestState = await policyClient.getRequest(requestId);
+  }
+
+  return requestState;
 }
 
 async function runWalletBalance(wallet, input) {
@@ -1574,6 +1794,119 @@ async function runWalletBalance(wallet, input) {
     nativeBalance,
     tokenBalances,
   };
+}
+
+async function runRequestGet(policyClient, wallet, input) {
+  const requestId = await resolveRequestIdFromReference(policyClient, wallet, input);
+  const requestState = await policyClient.getRequest(requestId);
+  return buildRequestRecoveryResult(requestState);
+}
+
+async function runRequestWait(policyClient, wallet, runtime, input) {
+  const requestId = await resolveRequestIdFromReference(policyClient, wallet, input);
+  const requestState = await waitForRequestState(policyClient, requestId, runtime);
+  return {
+    ...buildRequestRecoveryResult(requestState),
+  };
+}
+
+async function runRequestResume(context, input, runtime) {
+  const { policyClient, wallet } = context;
+  const requestId = await resolveRequestIdFromReference(policyClient, wallet, input);
+  const requestState = await policyClient.getRequest(requestId);
+  const recovery = buildRequestRecoveryResult(requestState);
+
+  if (!recovery.resumable) {
+    return recovery;
+  }
+
+  if (recovery.nextAction === "request wait") {
+    if (!input.hasExecution && !input.hasFinality && !input.requestStatusHash) {
+      return recovery;
+    }
+
+    if (input.hasExecution && input.hasExecutionEnvelope && input.rpcUrl) {
+      const provider = createJsonRpcProvider(input.rpcUrl, input.headers);
+      const executeResult = await wallet.executeRequest(
+        requestId,
+        provider,
+        input.envelopeOptions,
+        input.waitForApproval ? { waitForApproval: input.waitForApproval } : {},
+      );
+      return {
+        requestId,
+        ...executeResult,
+        status: executeResult.status ?? executeResult.callbackStatus,
+      };
+    }
+
+    return runRequestWait(policyClient, wallet, runtime, { requestId });
+  }
+
+  if (recovery.nextAction === "tx submit-network") {
+    if (!input.hasExecution) {
+      return recovery;
+    }
+
+    if (!input.hasExecutionEnvelope) {
+      throw new Error("request resume requires --nonce, --gas-limit, --max-fee-per-gas, and --max-priority-fee-per-gas");
+    }
+
+    if (!input.rpcUrl) {
+      throw new Error(
+        "request resume requires --rpc-url or --rpc-url in runtime when execution options are provided",
+      );
+    }
+
+    const provider = createJsonRpcProvider(input.rpcUrl, input.headers);
+    const executeResult = await wallet.executeRequest(
+      requestId,
+      provider,
+      input.envelopeOptions,
+      input.waitForApproval ? { waitForApproval: input.waitForApproval } : {},
+    );
+    return {
+      requestId,
+      ...executeResult,
+      status: executeResult.status ?? executeResult.callbackStatus,
+    };
+  }
+
+  if (recovery.nextAction === "tx callback-finality") {
+    if (!input.hasFinality) {
+      return recovery;
+    }
+
+    const finalityStatus = input.finalityStatus;
+    if (!finalityStatus || !input.finality) {
+      throw new Error(
+        "request resume requires --status and --block-number to submit finality callback",
+      );
+    }
+
+    const request = {
+      requestId,
+      status: finalityStatus,
+      blockNumber: input.finality.blockNumber,
+      reason: input.finality.reason,
+    };
+    const finalityStatusResult = await wallet.submitTxFinality(request);
+    return {
+      status: finalityStatusResult,
+      finalityStatus: finalityStatusResult,
+    };
+  }
+
+  if (input.requestStatusHash) {
+    const txHashStatus = await wallet.submitTxHash(requestId, input.requestStatusHash);
+    return {
+      requestId,
+      status: txHashStatus,
+      callbackStatus: txHashStatus,
+    };
+  }
+
+  return recovery;
 }
 
 function parseSendInput(argv, runtime) {
@@ -1763,8 +2096,8 @@ async function runRequestList(policyClient, wallet, input) {
 
   const requestList = await policyClient.listWalletRequests(walletId);
   const items = input.dedupKey
-    ? requestList.items.filter((request) => request.dedupKey === input.dedupKey)
-    : requestList.items;
+      ? requestList.items.filter((request) => request.dedupKey === input.dedupKey)
+      : requestList.items;
 
   return {
     walletId,
@@ -2075,7 +2408,7 @@ export async function runCliWithRuntime(commandArgv, runtime, options = {}) {
   const args = commandArgv.slice(1);
   if (!command) {
     throw new Error(
-      "Usage: agent-wallet-cli.mjs <auth claim|auth status|wallet show|wallet balance|x402 pay|send|transfer|approve|call|tx submit-network|tx sign|tx send-raw|tx callback-hash|tx callback-finality|request list|info|draft|simulate|create|activate|bind> [options]",
+      "Usage: agent-wallet-cli.mjs <auth claim|auth status|wallet show|wallet balance|x402 pay|send|transfer|approve|call|tx submit-network|tx sign|tx send-raw|tx callback-hash|tx callback-finality|request list|get|wait|resume|info|draft|simulate|create|activate|bind> [options]",
     );
   }
 
@@ -2170,7 +2503,31 @@ export async function runCliWithRuntime(commandArgv, runtime, options = {}) {
       };
     }
 
-    throw new Error("request requires subcommand <list>");
+    if (requestSubcommand === "get") {
+      const input = parseRequestReferenceInput(requestArgs, runtime, { commandLabel: "request get" });
+      return {
+        command: resolveCommandId(command, requestSubcommand),
+        result: await runRequestGet(context.policyClient, context.wallet, input),
+      };
+    }
+
+    if (requestSubcommand === "wait") {
+      const input = parseRequestReferenceInput(requestArgs, runtime, { commandLabel: "request wait" });
+      return {
+        command: resolveCommandId(command, requestSubcommand),
+        result: await runRequestWait(context.policyClient, context.wallet, runtime, input),
+      };
+    }
+
+    if (requestSubcommand === "resume") {
+      const input = parseRequestResumeInput(requestArgs, runtime);
+      return {
+        command: resolveCommandId(command, requestSubcommand),
+        result: await runRequestResume(context, input, runtime),
+      };
+    }
+
+    throw new Error("request requires subcommand <list|get|wait|resume>");
   }
 
   if (command === "send") {

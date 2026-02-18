@@ -11,9 +11,87 @@ const BASE_RUNTIME = Object.freeze({
   rpcUrl: "https://rpc.example",
 });
 
-function createWalletStub() {
+function buildRequestState(requestId, status) {
+  return {
+    request: {
+      id: requestId,
+      status,
+      policyDecision: "AutoApprove",
+      policyExplain: {
+        decision: "AutoApprove",
+        evaluatedPolicies: [],
+        matchedRules: [],
+        failedConditions: [],
+        reasonCode: "AUTO",
+      },
+      explanation: "test",
+      createdAtNs: 1n,
+      updatedAtNs: 2n,
+      walletId: "wallet-1",
+      dedupKey: "dedup-1",
+      txHash: "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      terminalBlockNumber: undefined,
+    },
+    auditEvents: [],
+  };
+}
+
+function createWalletStub(options = {}) {
   const calls = [];
+  const requestStates = new Map(Object.entries(options.requestStates ?? {}));
+  const requestStateSequences = options.requestStateSequences ?? {};
+  const requestStateCalls = {};
+
+  for (const [requestId, sequence] of Object.entries(requestStateSequences)) {
+    requestStateCalls[requestId] = 0;
+    if (!requestStates.has(requestId)) {
+      requestStates.set(requestId, buildRequestState(requestId, "Created"));
+    }
+  }
+
+  if (!requestStates.has("req-1")) {
+    requestStates.set("req-1", buildRequestState("req-1", options.initialStatus ?? "Approved"));
+  }
+
   const wallet = {
+    async getWalletInfo() {
+      calls.push({ method: "getWalletInfo" });
+      return {
+        walletId: "wallet-1",
+        evmAddress: "0x1111111111111111111111111111111111111111",
+      };
+    },
+    async getRequest(requestId) {
+      calls.push({ method: "getRequest", requestId });
+
+      const sequence = requestStateSequences[requestId];
+      if (sequence) {
+        const index = requestStateCalls[requestId] ?? 0;
+        requestStateCalls[requestId] = index + 1;
+        if (index < sequence.length) {
+          requestStates.set(requestId, sequence[index]);
+        }
+      }
+
+      const requestState = requestStates.get(requestId);
+      if (!requestState) {
+        const error = new Error(`request not found: ${requestId}`);
+        error.reasonCode = "not_found";
+        throw error;
+      }
+
+      return requestState;
+    },
+    async listWalletRequests(walletId) {
+      calls.push({ method: "listWalletRequests", walletId });
+      const requestList = [...requestStates.values()].filter(
+        (entry) => entry.request.walletId === walletId,
+      );
+      return {
+        total: BigInt(requestList.length),
+        items: requestList.map((entry) => entry.request),
+      };
+    },
     async send(input) {
       calls.push({ method: "send", input });
       return {
@@ -84,15 +162,18 @@ function createWalletStub() {
       return input.status;
     },
     _debugCanisterClient() {
-      return {};
+      return {
+        getRequest: wallet.getRequest.bind(wallet),
+        listWalletRequests: wallet.listWalletRequests.bind(wallet),
+      };
     },
   };
 
   return { wallet, calls };
 }
 
-function createSdkStub() {
-  const stub = createWalletStub();
+function createSdkStub(options = {}) {
+  const stub = createWalletStub(options);
   return {
     wallet: stub.wallet,
     calls: stub.calls,
@@ -356,6 +437,119 @@ test("tx callback-finality submits finality callback", async () => {
   assert.equal(calls[0].method, "submitTxFinality");
   assert.equal(calls[0].blockNumber, 123n);
   assert.equal(calls[0].reason, "finalized");
+});
+
+test("request get returns state-aware recovery payload", async () => {
+  const request = buildRequestState("req-1", "Approved");
+  const { sdk, calls } = createSdkStub({
+    requestStates: {
+      "req-1": request,
+    },
+  });
+
+  const result = await runCliWithRuntime(
+    ["request", "get", "--request-id", "req-1"],
+    BASE_RUNTIME,
+    { loadSdk: async () => sdk },
+  );
+
+  assert.equal(result.command, "request.get");
+  assert.equal(result.result.request.id, "req-1");
+  assert.equal(result.result.nextAction, "tx submit-network");
+  assert.equal(result.result.resumable, true);
+  assert.equal(calls[0].method, "getRequest");
+});
+
+test("request get can resolve request-id by dedup key", async () => {
+  const request = buildRequestState("req-1", "Approved");
+  request.request.dedupKey = "dedup-special";
+  const { sdk } = createSdkStub({
+    requestStates: {
+      "req-1": request,
+    },
+  });
+
+  const result = await runCliWithRuntime(
+    ["request", "get", "--dedup-key", "dedup-special"],
+    BASE_RUNTIME,
+    { loadSdk: async () => sdk },
+  );
+
+  assert.equal(result.command, "request.get");
+  assert.equal(result.result.request.id, "req-1");
+});
+
+test("request wait polls until non-pending state", async () => {
+  const { sdk } = createSdkStub({
+    requestStateSequences: {
+      "req-1": [
+        buildRequestState("req-1", "PendingApproval"),
+        buildRequestState("req-1", "Approved"),
+      ],
+    },
+  });
+  const shortRuntime = { ...BASE_RUNTIME, timeoutMs: 5_000, pollIntervalMs: 1 };
+
+  const result = await runCliWithRuntime(
+    ["request", "wait", "--request-id", "req-1"],
+    shortRuntime,
+    { loadSdk: async () => sdk },
+  );
+
+  assert.equal(result.command, "request.wait");
+  assert.equal(result.result.request.status, "Approved");
+  assert.equal(result.result.nextAction, "tx submit-network");
+});
+
+test("request resume executes tx submit when request is approved", async () => {
+  const { sdk, calls } = createSdkStub({
+    requestStates: {
+      "req-1": buildRequestState("req-1", "Approved"),
+    },
+  });
+
+  const result = await runCliWithRuntime(
+    [
+      "request",
+      "resume",
+      "--request-id",
+      "req-1",
+      "--rpc-url",
+      "https://rpc.example",
+      "--nonce",
+      "9",
+      "--gas-limit",
+      "21000",
+      "--max-fee-per-gas",
+      "1000000000",
+      "--max-priority-fee-per-gas",
+      "100000000",
+    ],
+    BASE_RUNTIME,
+    { loadSdk: async () => sdk },
+  );
+
+  assert.equal(result.command, "request.resume");
+  assert.equal(result.result.status, "Processing");
+  assert.equal(calls[calls.length - 1].method, "executeRequest");
+});
+
+test("request resume is no-op when request is terminal and returns non-resumable state", async () => {
+  const { sdk } = createSdkStub({
+    requestStates: {
+      "req-1": buildRequestState("req-1", "Rejected"),
+    },
+  });
+
+  const result = await runCliWithRuntime(
+    ["request", "resume", "--request-id", "req-1"],
+    BASE_RUNTIME,
+    { loadSdk: async () => sdk },
+  );
+
+  assert.equal(result.command, "request.resume");
+  assert.equal(result.result.resumable, false);
+  assert.equal(result.result.nextAction, undefined);
 });
 
 test("execute command is unsupported after tx submit-network migration", async () => {

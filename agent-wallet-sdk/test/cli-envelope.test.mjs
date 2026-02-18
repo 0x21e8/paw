@@ -90,12 +90,22 @@ test("wallet show validation failures preserve wallet.show command id", () => {
   assert.match(envelope.error.message, /wallet show requires --chain-id/i);
 });
 
+test("wallet balance validation failures preserve wallet.balance command id", () => {
+  const result = runCanonicalCli(["wallet", "balance"]);
+  assert.equal(result.status, CLI_EXIT_CODES.usageValidation);
+
+  const envelope = parseSingleJsonLine(result.stderr, "stderr");
+  assertCommonEnvelopeFields(envelope, false, "wallet.balance");
+  assert.match(envelope.error.message, /wallet balance requires --chain-id/i);
+});
+
 test("reason code mapping to exit codes is deterministic", () => {
   const cases = [
     ["policy_default_deny", CLI_EXIT_CODES.policyDenied],
     ["default_deny", CLI_EXIT_CODES.policyDenied],
     ["preflight_invalid_to", CLI_EXIT_CODES.executionInvalid],
     ["execution_invalid_nonce", CLI_EXIT_CODES.executionInvalid],
+    ["token_balance_read_failed", CLI_EXIT_CODES.executionInvalid],
     ["duplicate_dedup_key", CLI_EXIT_CODES.replayConflict],
     ["x402_nonce_replay", CLI_EXIT_CODES.replayConflict],
     ["x402_invalid_version", CLI_EXIT_CODES.x402Failure],

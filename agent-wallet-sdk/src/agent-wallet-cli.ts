@@ -743,7 +743,8 @@ export function mapReasonCodeToExitCode(reasonCode) {
   if (
     normalized.startsWith("preflight_") ||
     normalized.startsWith("execution_invalid_") ||
-    reasonCodeIs(normalized, "execution_fee_cap_exceeded")
+    reasonCodeIs(normalized, "execution_fee_cap_exceeded") ||
+    reasonCodeIs(normalized, "token_balance_read_failed")
   ) {
     return CLI_EXIT_CODES.executionInvalid;
   }
@@ -855,7 +856,11 @@ export function resolveFailureExitCode(error, errorEnvelope = {}) {
     return CLI_EXIT_CODES.policyDenied;
   }
 
-  if (/\bpreflight_|execution_invalid_|execution_fee_cap_exceeded\b/i.test(message)) {
+  if (
+    /\bpreflight_|execution_invalid_|execution_fee_cap_exceeded|token_balance_read_failed\b/i.test(
+      message,
+    )
+  ) {
     return CLI_EXIT_CODES.executionInvalid;
   }
 
@@ -1170,6 +1175,47 @@ async function runInfo(wallet) {
   return info;
 }
 
+function isHexAddress(value) {
+  return /^0x[a-fA-F0-9]{40}$/.test(value);
+}
+
+function normalizeHexAddress(value, label) {
+  if (typeof value !== "string" || !isHexAddress(value)) {
+    throw new Error(`Invalid ${label}: expected 0x-prefixed 20-byte hex address`);
+  }
+
+  return value.toLowerCase();
+}
+
+function normalizeBlockTag(value) {
+  if (value === undefined) {
+    return "latest";
+  }
+
+  const normalized = String(value).trim().toLowerCase();
+  if (!normalized) {
+    return "latest";
+  }
+
+  if (
+    normalized === "latest" ||
+    normalized === "safe" ||
+    normalized === "finalized" ||
+    /^0x[0-9a-f]+$/.test(normalized)
+  ) {
+    return normalized;
+  }
+
+  throw new Error("Invalid --block: expected latest|safe|finalized|<hex>");
+}
+
+function encodeErc20BalanceOfCall(address) {
+  const normalizedAddress = normalizeHexAddress(address, "wallet address");
+  const selector = "70a08231";
+  const paddedAddress = normalizedAddress.slice(2).padStart(64, "0");
+  return `0x${selector}${paddedAddress}`;
+}
+
 function parseWalletShowInput(argv) {
   const { values } = parseArgs({
     args: argv,
@@ -1199,6 +1245,116 @@ async function runWalletShow(wallet, input) {
     walletId: info.walletId,
     evmAddress: info.evmAddress,
     chainId: input.chainId,
+  };
+}
+
+function parseWalletBalanceInput(argv, runtime) {
+  const { values } = parseArgs({
+    args: argv,
+    options: {
+      "chain-id": { type: "string" },
+      "wallet-id": { type: "string" },
+      token: { type: "string", multiple: true },
+      block: { type: "string" },
+      strict: { type: "boolean" },
+      "rpc-url": { type: "string" },
+      header: { type: "string", multiple: true },
+    },
+  });
+
+  if (!values["chain-id"]) {
+    throw new Error("wallet balance requires --chain-id");
+  }
+
+  const chainId = parsePositiveInteger(values["chain-id"], "--chain-id");
+  const rpcUrl = values["rpc-url"] ?? runtime.rpcUrl;
+  if (!rpcUrl) {
+    const error = new Error(`Missing RPC URL for chain ${chainId}`);
+    error.reasonCode = "rpc_missing_for_chain";
+    throw error;
+  }
+
+  const tokenInputs = Array.isArray(values.token)
+    ? values.token
+    : values.token
+      ? [values.token]
+      : [];
+  const tokens = tokenInputs.map((token) => normalizeHexAddress(token, "--token"));
+
+  return {
+    chainId,
+    walletId: values["wallet-id"],
+    blockTag: normalizeBlockTag(values.block),
+    strict: values.strict === true,
+    rpcUrl,
+    rpcHeaders: parseHeaders(values.header),
+    tokens,
+  };
+}
+
+async function runWalletBalance(wallet, input) {
+  const info = await wallet.getWalletInfo();
+  if (input.walletId && input.walletId !== info.walletId) {
+    throw new Error("wallet balance resolved wallet id does not match --wallet-id");
+  }
+
+  const provider = createJsonRpcProvider(input.rpcUrl, input.rpcHeaders);
+  const nativeBalance = await provider.request({
+    method: "eth_getBalance",
+    params: [info.evmAddress, input.blockTag],
+  });
+  if (typeof nativeBalance !== "string") {
+    throw new Error(`RPC returned non-string native balance: ${typeof nativeBalance}`);
+  }
+
+  const tokenBalances = [];
+  for (const token of input.tokens) {
+    try {
+      const tokenBalance = await provider.request({
+        method: "eth_call",
+        params: [
+          {
+            to: token,
+            data: encodeErc20BalanceOfCall(info.evmAddress),
+          },
+          input.blockTag,
+        ],
+      });
+
+      if (typeof tokenBalance !== "string") {
+        throw new Error(`RPC returned non-string token balance: ${typeof tokenBalance}`);
+      }
+
+      tokenBalances.push({
+        token,
+        ok: true,
+        balance: tokenBalance,
+      });
+    } catch (error) {
+      tokenBalances.push({
+        token,
+        ok: false,
+        reasonCode: "token_balance_read_failed",
+        message: normalizeErrorMessage(error),
+      });
+    }
+  }
+
+  const tokenFailures = tokenBalances.filter((entry) => entry.ok === false);
+  if (input.strict && tokenFailures.length > 0) {
+    const error = new Error(`Token balance read failed for ${tokenFailures.length} token(s)`);
+    error.reasonCode = "token_balance_read_failed";
+    error.tokenFailures = tokenFailures;
+    throw error;
+  }
+
+  return {
+    walletId: info.walletId,
+    evmAddress: info.evmAddress,
+    chainId: input.chainId,
+    blockTag: input.blockTag,
+    nativeBalance,
+    tokenBalances,
   };
 }
 
@@ -1499,7 +1655,7 @@ export async function runCliWithRuntime(commandArgv, runtime, options = {}) {
   const command = commandArgv[0];
   if (!command) {
     throw new Error(
-      "Usage: agent-wallet-cli.mjs <auth claim|auth status|wallet show|fetch|transfer|approve|call|sign-tx|send-raw|execute|info|draft|simulate|create|activate|bind> [options]",
+      "Usage: agent-wallet-cli.mjs <auth claim|auth status|wallet show|wallet balance|fetch|transfer|approve|call|sign-tx|send-raw|execute|info|draft|simulate|create|activate|bind> [options]",
     );
   }
 
@@ -1543,7 +1699,20 @@ export async function runCliWithRuntime(commandArgv, runtime, options = {}) {
       };
     }
 
-    throw new Error("wallet requires subcommand <show>");
+    if (subcommand === "balance") {
+      const input = parseWalletBalanceInput(walletArgs, runtime);
+      const context = await loadCommandContext(command, runtime, {
+        loadSdk: options.loadSdk,
+      });
+      const { wallet } = context;
+
+      return {
+        command: resolveCommandId(command, subcommand),
+        result: await runWalletBalance(wallet, input),
+      };
+    }
+
+    throw new Error("wallet requires subcommand <show|balance>");
   }
 
   const args = commandArgv.slice(1);

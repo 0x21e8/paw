@@ -28,6 +28,7 @@
   "scripts": {
     "check:node": "bash ../scripts/run-with-node.sh true",
     "build": "bash ../scripts/run-with-node.sh tsc -p tsconfig.json",
+    "prepack": "npm run build",
     "test": "bash ../scripts/run-with-node.sh sh -c 'tsc -p tsconfig.json && node --test test/*.test.mjs'"
   },
   "engines": {

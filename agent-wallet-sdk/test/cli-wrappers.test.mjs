@@ -1,8 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { access, readFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
@@ -20,6 +21,13 @@ function runCli(cliPath, args = []) {
     cwd: sdkRoot,
     encoding: "utf8",
     env: process.env,
+  });
+}
+
+function runCommand(command, args, options = {}) {
+  return spawnSync(command, args, {
+    encoding: "utf8",
+    ...options,
   });
 }
 
@@ -78,6 +86,7 @@ test("package.json exposes canonical agent-wallet binary", async () => {
   );
 
   assert.equal(packageJson.bin?.["agent-wallet"], "./dist/src/agent-wallet-cli.js");
+  assert.equal(packageJson.scripts?.prepack, "npm run build");
 });
 
 test("canonical CLI entrypoint is emitted in dist", async () => {
@@ -138,5 +147,65 @@ test("wrapper shims preserve parity for PRD command families", () => {
 
   for (const { label, args } of cases) {
     assertWrapperParityForArgs(args, label);
+  }
+});
+
+test("installed package exposes runnable agent-wallet binary", async () => {
+  const tempRoot = await mkdtemp(path.join(os.tmpdir(), "agent-wallet-cli-pack-"));
+  const packDir = path.join(tempRoot, "pack");
+  const installDir = path.join(tempRoot, "install");
+  const npmCacheDir = path.join(tempRoot, "npm-cache");
+  const npmEnv = {
+    ...process.env,
+    npm_config_cache: npmCacheDir,
+  };
+
+  try {
+    await mkdir(packDir, { recursive: true });
+    await mkdir(installDir, { recursive: true });
+    await mkdir(npmCacheDir, { recursive: true });
+
+    const packResult = runCommand(
+      "npm",
+      ["pack", "--json", "--pack-destination", packDir],
+      { cwd: sdkRoot, env: npmEnv },
+    );
+    assert.equal(
+      packResult.status,
+      0,
+      `npm pack failed:\nstdout:\n${packResult.stdout}\nstderr:\n${packResult.stderr}`,
+    );
+
+    const packManifest = JSON.parse(packResult.stdout);
+    assert.equal(Array.isArray(packManifest), true);
+    assert.equal(packManifest.length, 1);
+    const tarballPath = path.join(packDir, packManifest[0].filename);
+
+    const initResult = runCommand("npm", ["init", "-y"], {
+      cwd: installDir,
+      env: npmEnv,
+    });
+    assert.equal(
+      initResult.status,
+      0,
+      `npm init failed:\nstdout:\n${initResult.stdout}\nstderr:\n${initResult.stderr}`,
+    );
+
+    const installResult = runCommand("npm", ["install", "--no-audit", "--no-fund", tarballPath], {
+      cwd: installDir,
+      env: npmEnv,
+    });
+    assert.equal(
+      installResult.status,
+      0,
+      `npm install failed:\nstdout:\n${installResult.stdout}\nstderr:\n${installResult.stderr}`,
+    );
+
+    const packagedBinary = path.join(installDir, "node_modules/.bin/agent-wallet");
+    const cliResult = runCommand(packagedBinary, [], { cwd: installDir });
+    assert.notEqual(cliResult.status, 0, "expected no-arg usage failure");
+    assert.match(cliResult.stderr, /"schemaVersion":"aw-cli.v1"/);
+  } finally {
+    await rm(tempRoot, { recursive: true, force: true });
   }
 });

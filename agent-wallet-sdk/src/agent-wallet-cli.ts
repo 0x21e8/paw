@@ -3,7 +3,8 @@
 // @ts-nocheck
 import * as util from "node:util";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { realpathSync } from "node:fs";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { randomUUID } from "node:crypto";
 
 function parseArgs(input) {
@@ -885,7 +886,18 @@ function isDirectExecution(moduleUrl, entryFilePath) {
     return false;
   }
 
-  return moduleUrl === pathToFileURL(path.resolve(entryFilePath)).href;
+  const resolveRealPath = (filePath) => {
+    const absolutePath = path.resolve(filePath);
+    try {
+      return realpathSync(absolutePath);
+    } catch {
+      return absolutePath;
+    }
+  };
+
+  const modulePath = resolveRealPath(fileURLToPath(moduleUrl));
+  const entryPath = resolveRealPath(entryFilePath);
+  return modulePath === entryPath;
 }
 
 if (isDirectExecution(import.meta.url, process.argv[1])) {

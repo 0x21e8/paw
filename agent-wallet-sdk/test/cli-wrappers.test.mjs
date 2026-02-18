@@ -9,6 +9,7 @@ const testDir = path.dirname(fileURLToPath(import.meta.url));
 const sdkRoot = path.resolve(testDir, "..");
 const repoRoot = path.resolve(sdkRoot, "..");
 const canonicalCliPath = path.join(sdkRoot, "dist/src/agent-wallet-cli.js");
+const sharedWrapperPath = path.join(sdkRoot, "skill/canonical-cli-wrapper.mjs");
 const wrapperCliPaths = [
   path.join(sdkRoot, "skill/agent-wallet-cli.mjs"),
   path.join(repoRoot, "skills/agent-wallet/agent-wallet-cli.mjs"),
@@ -55,6 +56,15 @@ test("package.json exposes canonical agent-wallet binary", async () => {
 
 test("canonical CLI entrypoint is emitted in dist", async () => {
   await access(canonicalCliPath);
+});
+
+test("wrapper entrypoints delegate to a shared SDK shim module", async () => {
+  await access(sharedWrapperPath);
+
+  const sdkWrapperSource = await readFile(wrapperCliPaths[0], "utf8");
+  const repoWrapperSource = await readFile(wrapperCliPaths[1], "utf8");
+  assert.match(sdkWrapperSource, /canonical-cli-wrapper\.mjs/);
+  assert.match(repoWrapperSource, /canonical-cli-wrapper\.mjs/);
 });
 
 test("wrapper shims preserve no-arg usage parity with canonical CLI", () => {

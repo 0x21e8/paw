@@ -46,6 +46,20 @@ function assertParity(canonicalResult, candidateResult, label) {
   );
 }
 
+function assertWrapperParityForArgs(args, label) {
+  const canonical = runCli(canonicalCliPath, args);
+  assert.notEqual(
+    canonical.status,
+    0,
+    `${label}: expected canonical invocation to fail for deterministic smoke assertions`,
+  );
+
+  for (const wrapperCliPath of wrapperCliPaths) {
+    const wrapper = runCli(wrapperCliPath, args);
+    assertParity(canonical, wrapper, `${label} via ${wrapperCliPath}`);
+  }
+}
+
 test("package.json exposes canonical agent-wallet binary", async () => {
   const packageJson = JSON.parse(
     await readFile(path.join(sdkRoot, "package.json"), "utf8"),
@@ -93,5 +107,30 @@ test("wrapper shims preserve draft command parity with canonical CLI", () => {
   for (const wrapperCliPath of wrapperCliPaths) {
     const wrapper = runCli(wrapperCliPath, args);
     assertParity(canonical, wrapper, wrapperCliPath);
+  }
+});
+
+test("wrapper shims preserve parity for PRD command families", () => {
+  const cases = [
+    {
+      label: "auth claim",
+      args: ["auth", "claim"],
+    },
+    {
+      label: "wallet show",
+      args: ["wallet", "show", "--unexpected"],
+    },
+    {
+      label: "send",
+      args: ["send"],
+    },
+    {
+      label: "x402 pay",
+      args: ["x402", "pay"],
+    },
+  ];
+
+  for (const { label, args } of cases) {
+    assertWrapperParityForArgs(args, label);
   }
 });

@@ -381,14 +381,22 @@ export async function resolveCliRuntime(argv = process.argv.slice(2), options = 
   };
 }
 
-function buildWalletConfig(runtime) {
+function buildWalletConfig(runtime, options = {}) {
+  const includeInviteEnv = options.includeInviteEnv ?? true;
+
   return {
     canisterId: runtime.canisterId,
     host: runtime.host,
     identityPath: runtime.identityPath,
-    inviteUrl: process.env.AGENT_WALLET_INVITE_URL,
-    inviteId: process.env.AGENT_WALLET_INVITE_ID,
-    inviteSecret: process.env.AGENT_WALLET_INVITE_SECRET,
+    inviteUrl:
+      options.inviteUrl ??
+      (includeInviteEnv ? process.env.AGENT_WALLET_INVITE_URL : undefined),
+    inviteId:
+      options.inviteId ??
+      (includeInviteEnv ? process.env.AGENT_WALLET_INVITE_ID : undefined),
+    inviteSecret:
+      options.inviteSecret ??
+      (includeInviteEnv ? process.env.AGENT_WALLET_INVITE_SECRET : undefined),
     defaultFacilitatorUrl: process.env.X402_FACILITATOR_URL,
     approvalPollIntervalMs: runtime.pollIntervalMs,
     defaultApprovalTimeoutMs: runtime.timeoutMs,
@@ -417,8 +425,9 @@ function parseHeaders(input) {
   return headers;
 }
 
-async function loadCommandContext(command, runtime) {
-  const sdk = await loadSdk();
+async function loadCommandContext(command, runtime, options = {}) {
+  const loadSdkFn = options.loadSdk ?? loadSdk;
+  const sdk = await loadSdkFn();
 
   if (command === "draft") {
     return { sdk };
@@ -557,9 +566,19 @@ function writeStderrJson(value) {
   process.stderr.write(`${stringifyJson(value)}\n`);
 }
 
-function resolveCommandId(rawCommand) {
+function resolveCommandId(rawCommand, rawSubcommand) {
   if (!rawCommand) {
     return "unknown";
+  }
+
+  if (rawCommand === "auth") {
+    if (rawSubcommand === "claim") {
+      return "auth.claim";
+    }
+    if (rawSubcommand === "status") {
+      return "auth.status";
+    }
+    return "auth";
   }
 
   const commandMap = {
@@ -579,6 +598,10 @@ function resolveCommandId(rawCommand) {
   };
 
   return commandMap[rawCommand] ?? rawCommand;
+}
+
+function resolveCommandIdFromArgv(commandArgv = []) {
+  return resolveCommandId(commandArgv[0], commandArgv[1]);
 }
 
 function valueFromShape(source, key) {
@@ -1137,6 +1160,169 @@ async function runInfo(wallet) {
   return info;
 }
 
+function readErrorReasonCode(error) {
+  if (error && typeof error === "object" && typeof error.reasonCode === "string") {
+    return error.reasonCode;
+  }
+
+  const message = normalizeErrorMessage(error);
+  const match = message.match(/Canister error \(([^)]+)\):/i);
+  if (!match) {
+    return undefined;
+  }
+
+  return match[1];
+}
+
+function isWalletResolutionError(error) {
+  const normalized = normalizeReasonCode(readErrorReasonCode(error));
+  if (
+    normalized === "wallet_not_found" ||
+    normalized === "agent_not_found" ||
+    normalized === "agent_not_active" ||
+    normalized === "user_not_found"
+  ) {
+    return true;
+  }
+
+  return /no wallet associated with this principal/i.test(normalizeErrorMessage(error));
+}
+
+function isAlreadyClaimedInviteError(error) {
+  const normalized = normalizeReasonCode(readErrorReasonCode(error));
+  if (
+    normalized === "invite_already_claimed" ||
+    normalized === "signup_invite_already_claimed"
+  ) {
+    return true;
+  }
+
+  return /already claimed/i.test(normalizeErrorMessage(error));
+}
+
+async function createAuthWallet(sdk, runtime, options = {}) {
+  return sdk.AgentWallet.create(
+    buildWalletConfig(runtime, {
+      includeInviteEnv: false,
+      ...options,
+    }),
+  );
+}
+
+async function readAuthStatusResult(sdk, runtime) {
+  try {
+    const wallet = await createAuthWallet(sdk, runtime);
+    const info = await wallet.getWalletInfo();
+
+    return {
+      onboarded: true,
+      principal: info.principal,
+      walletId: info.walletId,
+      evmAddress: info.evmAddress,
+      canisterId: runtime.canisterId,
+      host: runtime.host,
+      walletResolution: {
+        status: "Resolved",
+      },
+    };
+  } catch (error) {
+    if (!isWalletResolutionError(error)) {
+      throw error;
+    }
+
+    const reasonCode = readErrorReasonCode(error);
+    return {
+      onboarded: false,
+      canisterId: runtime.canisterId,
+      host: runtime.host,
+      walletResolution: {
+        status: "Unresolved",
+        ...(reasonCode ? { reasonCode } : {}),
+        message: normalizeErrorMessage(error),
+      },
+    };
+  }
+}
+
+async function runAuthStatus(sdk, _argv, runtime) {
+  return readAuthStatusResult(sdk, runtime);
+}
+
+async function runAuthClaim(sdk, argv, runtime) {
+  const { values } = parseArgs({
+    args: argv,
+    options: {
+      invite: { type: "string" },
+    },
+  });
+
+  if (!values.invite) {
+    throw new Error("auth claim requires --invite");
+  }
+
+  if (typeof sdk.parseInviteUrl !== "function") {
+    throw new Error("SDK does not expose parseInviteUrl");
+  }
+
+  const parsedInvite = sdk.parseInviteUrl(values.invite);
+  const statusBefore = await readAuthStatusResult(sdk, runtime);
+  if (statusBefore.onboarded) {
+    return {
+      principal: statusBefore.principal,
+      walletId: statusBefore.walletId,
+      evmAddress: statusBefore.evmAddress,
+      canisterId: statusBefore.canisterId,
+      host: statusBefore.host,
+      onboarding: {
+        claimedInvite: false,
+        inviteId: parsedInvite.inviteId,
+      },
+    };
+  }
+
+  try {
+    const wallet = await createAuthWallet(sdk, runtime, {
+      inviteUrl: values.invite,
+      inviteId: parsedInvite.inviteId,
+      inviteSecret: parsedInvite.inviteSecret,
+    });
+    const info = await wallet.getWalletInfo();
+
+    return {
+      principal: info.principal,
+      walletId: info.walletId,
+      evmAddress: info.evmAddress,
+      canisterId: runtime.canisterId,
+      host: runtime.host,
+      onboarding: {
+        claimedInvite: true,
+        inviteId: parsedInvite.inviteId,
+      },
+    };
+  } catch (error) {
+    if (!isAlreadyClaimedInviteError(error)) {
+      throw error;
+    }
+
+    const statusAfter = await readAuthStatusResult(sdk, runtime);
+    if (!statusAfter.onboarded) {
+      throw error;
+    }
+
+    return {
+      principal: statusAfter.principal,
+      walletId: statusAfter.walletId,
+      evmAddress: statusAfter.evmAddress,
+      canisterId: statusAfter.canisterId,
+      host: statusAfter.host,
+      onboarding: {
+        claimedInvite: false,
+        inviteId: parsedInvite.inviteId,
+      },
+    };
+  }
+}
+
 async function runDraft(sdk, argv) {
   const { values } = parseArgs({
     args: argv,
@@ -1250,6 +1436,7 @@ export async function runCli(argv = process.argv.slice(2)) {
 }
 
 const SUPPORTED_COMMANDS = new Set([
+  "auth",
   "fetch",
   "transfer",
   "approve",
@@ -1265,20 +1452,45 @@ const SUPPORTED_COMMANDS = new Set([
   "bind",
 ]);
 
-async function runCliWithRuntime(commandArgv, runtime) {
+export async function runCliWithRuntime(commandArgv, runtime, options = {}) {
   const command = commandArgv[0];
-  const args = commandArgv.slice(1);
   if (!command) {
     throw new Error(
-      "Usage: agent-wallet-cli.mjs <fetch|transfer|approve|call|sign-tx|send-raw|execute|info|draft|simulate|create|activate|bind> [options]",
+      "Usage: agent-wallet-cli.mjs <auth claim|auth status|fetch|transfer|approve|call|sign-tx|send-raw|execute|info|draft|simulate|create|activate|bind> [options]",
     );
   }
 
+  if (command === "auth") {
+    const subcommand = commandArgv[1];
+    const authArgs = commandArgv.slice(2);
+    const loadSdkFn = options.loadSdk ?? loadSdk;
+    const sdk = await loadSdkFn();
+
+    if (subcommand === "claim") {
+      return {
+        command: resolveCommandId(command, subcommand),
+        result: await runAuthClaim(sdk, authArgs, runtime),
+      };
+    }
+
+    if (subcommand === "status") {
+      return {
+        command: resolveCommandId(command, subcommand),
+        result: await runAuthStatus(sdk, authArgs, runtime),
+      };
+    }
+
+    throw new Error("auth requires subcommand <claim|status>");
+  }
+
+  const args = commandArgv.slice(1);
   if (!SUPPORTED_COMMANDS.has(command)) {
     throw new Error(`Unknown command: ${command}`);
   }
 
-  const context = await loadCommandContext(command, runtime);
+  const context = await loadCommandContext(command, runtime, {
+    loadSdk: options.loadSdk,
+  });
 
   if (command === "draft") {
     return {
@@ -1386,11 +1598,11 @@ export async function main(argv = process.argv.slice(2)) {
     if (parsedGlobalFlags.globalFlags.traceId) {
       traceId = parsedGlobalFlags.globalFlags.traceId;
     }
-    command = resolveCommandId(parsedGlobalFlags.commandArgv[0]);
+    command = resolveCommandIdFromArgv(parsedGlobalFlags.commandArgv);
 
     const resolvedRuntime = await resolveCliRuntime(argv, { parsedGlobalFlags });
     traceId = resolvedRuntime.runtime.traceId ?? traceId;
-    command = resolveCommandId(resolvedRuntime.commandArgv[0]);
+    command = resolveCommandIdFromArgv(resolvedRuntime.commandArgv);
 
     const response = await runCliWithRuntime(
       resolvedRuntime.commandArgv,

@@ -72,6 +72,15 @@ test("unknown command failures preserve the attempted command id", () => {
   assertCommonEnvelopeFields(envelope, false, "not-a-real-command");
 });
 
+test("auth claim validation failures preserve auth.claim command id", () => {
+  const result = runCanonicalCli(["auth", "claim"]);
+  assert.equal(result.status, CLI_EXIT_CODES.usageValidation);
+
+  const envelope = parseSingleJsonLine(result.stderr, "stderr");
+  assertCommonEnvelopeFields(envelope, false, "auth.claim");
+  assert.match(envelope.error.message, /auth claim requires --invite/i);
+});
+
 test("reason code mapping to exit codes is deterministic", () => {
   const cases = [
     ["policy_default_deny", CLI_EXIT_CODES.policyDenied],

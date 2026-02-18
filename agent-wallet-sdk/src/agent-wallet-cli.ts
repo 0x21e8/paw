@@ -170,6 +170,24 @@ function parseOptionalPositiveInteger(value, flagName) {
   return parsePositiveInteger(value, flagName);
 }
 
+function parseCommaSeparatedList(value) {
+  if (value === undefined || value === null) {
+    return [];
+  }
+
+  if (Array.isArray(value)) {
+    return value
+      .flatMap((item) => String(item).split(","))
+      .map((item) => String(item).trim())
+      .filter(Boolean);
+  }
+
+  return String(value)
+    .split(",")
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
 function parseLongOptionToken(token) {
   const optionToken = token.slice(2);
   const equalIndex = optionToken.indexOf("=");
@@ -333,6 +351,12 @@ export function resolveGlobalRuntimeConfig(input = {}) {
     profileConfig.pollIntervalMs,
     GLOBAL_DEFAULTS.pollIntervalMs,
   );
+  const x402FacilitatorAllowlist = parseCommaSeparatedList(
+    coalesceLayerValue(
+      env.AGENT_WALLET_X402_FACILITATOR_ALLOWLIST,
+      profileConfig.x402FacilitatorAllowlist,
+    ),
+  );
 
   return {
     profile,
@@ -344,6 +368,7 @@ export function resolveGlobalRuntimeConfig(input = {}) {
     traceId,
     timeoutMs: parsePositiveInteger(timeoutRaw, "--timeout-ms"),
     pollIntervalMs: parsePositiveInteger(pollIntervalRaw, "--poll-interval-ms"),
+    x402FacilitatorAllowlist,
   };
 }
 
@@ -398,6 +423,8 @@ function buildWalletConfig(runtime, options = {}) {
       options.inviteSecret ??
       (includeInviteEnv ? process.env.AGENT_WALLET_INVITE_SECRET : undefined),
     defaultFacilitatorUrl: process.env.X402_FACILITATOR_URL,
+    requireChallengeFacilitator: runtime.profile === "ic",
+    allowedFacilitatorUrls: runtime.x402FacilitatorAllowlist,
     approvalPollIntervalMs: runtime.pollIntervalMs,
     defaultApprovalTimeoutMs: runtime.timeoutMs,
   };
@@ -778,6 +805,10 @@ export function mapReasonCodeToExitCode(reasonCode) {
     reasonCodeIs(normalized, "unauthorized_signer")
   ) {
     return CLI_EXIT_CODES.authIdentityOnboarding;
+  }
+
+  if (reasonCodeIs(normalized, "state_ambiguous_retry_blocked")) {
+    return CLI_EXIT_CODES.callbackViolation;
   }
 
   if (normalized.startsWith("x402_")) {

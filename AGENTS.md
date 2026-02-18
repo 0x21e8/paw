@@ -12,6 +12,7 @@
 
 ## Documentation workflow
 - Treat `docs/design/` as a primary source of truth for requirements, architecture/design decisions, and user flows.
+- For agent-based testing of flows check `docs/runbooks/`.
 
 ## Validation and commits
 - After each feature is implemented, create a git commit.

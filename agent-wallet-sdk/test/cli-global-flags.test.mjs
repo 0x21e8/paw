@@ -160,6 +160,44 @@ test("resolveGlobalRuntimeConfig uses sidecar and defaults when higher layers ar
   assert.equal(resolved.traceId, undefined);
 });
 
+test("resolveGlobalRuntimeConfig parses x402 facilitator allowlist from environment", () => {
+  const resolved = resolveGlobalRuntimeConfig({
+    globalFlags: {},
+    env: {
+      AGENT_WALLET_X402_FACILITATOR_ALLOWLIST: "https://facilitator.example, https://another.example/",
+    AGENT_WALLET_TIMEOUT_MS: "300000",
+      AGENT_WALLET_POLL_INTERVAL_MS: "2000",
+    },
+    profileConfig: {
+      x402FacilitatorAllowlist: "https://profile.example",
+    },
+    sidecarConfig: {},
+  });
+
+  assert.deepEqual(resolved.x402FacilitatorAllowlist, [
+    "https://facilitator.example",
+    "https://another.example/"
+  ]);
+});
+
+test("resolveGlobalRuntimeConfig parses profile x402 facilitator allowlist when env is absent", () => {
+  const resolved = resolveGlobalRuntimeConfig({
+    globalFlags: {},
+    env: {},
+    profileConfig: {
+      x402FacilitatorAllowlist: ["https://profile-a.example", "https://profile-b.example"],
+      timeoutMs: 300_000,
+      pollIntervalMs: 2_000,
+    },
+    sidecarConfig: {},
+  });
+
+  assert.deepEqual(resolved.x402FacilitatorAllowlist, [
+    "https://profile-a.example",
+    "https://profile-b.example",
+  ]);
+});
+
 test("trace id can be set via global flag", () => {
   const result = runCanonicalCli([
     "--trace-id",
@@ -173,4 +211,3 @@ test("trace id can be set via global flag", () => {
   const envelope = JSON.parse(result.stdout.trim());
   assert.equal(envelope.traceId, "trc_fixed");
 });
-

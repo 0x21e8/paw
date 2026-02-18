@@ -17,7 +17,7 @@ export function AuditPage() {
     setLoading(true);
     setError(null);
     try {
-      const res = await call("get_request", id.trim());
+      const res = await call("get_request", id.trim(), []);
       setRequest(res.request);
       if (res.request?.wallet_id) {
         try {

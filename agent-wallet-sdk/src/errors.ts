@@ -31,6 +31,7 @@ export class ApprovalTimeoutError extends AgentWalletError {
 
 export class PaymentFailedError extends AgentWalletError {
   readonly requestId: string;
+  readonly reasonCode?: string;
   readonly failureSource?: "Facilitator" | "ProtectedResource";
   readonly failureDetail?: string;
 
@@ -38,12 +39,14 @@ export class PaymentFailedError extends AgentWalletError {
     requestId: string,
     failureSource?: "Facilitator" | "ProtectedResource",
     failureDetail?: string,
+    reasonCode?: string,
   ) {
     super(`x402 payment failed for request ${requestId}${failureDetail ? `: ${failureDetail}` : ""}`);
     this.name = "PaymentFailedError";
     this.requestId = requestId;
     this.failureSource = failureSource;
     this.failureDetail = failureDetail;
+    this.reasonCode = reasonCode;
   }
 }
 

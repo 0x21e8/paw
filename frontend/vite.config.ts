@@ -42,6 +42,10 @@ function resolveBackendCanisterId(): string {
 }
 
 const backendCanisterId = resolveBackendCanisterId();
+const localGatewayHost =
+  process.env.VITE_LOCAL_IC_GATEWAY_HOST?.trim() ?? "127.0.0.1";
+const localGatewayPort =
+  process.env.VITE_LOCAL_IC_GATEWAY_PORT?.trim() ?? "8000";
 
 // https://vite.dev/config/
 export default defineConfig({
@@ -66,7 +70,7 @@ export default defineConfig({
     },
     proxy: {
       "/api": {
-        target: "http://127.0.0.1:8000",
+        target: `http://${localGatewayHost}:${localGatewayPort}`,
         changeOrigin: true,
       },
     },

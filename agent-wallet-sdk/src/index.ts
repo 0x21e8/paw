@@ -138,6 +138,8 @@ export class AgentWallet {
       canisterClient,
       defaultFacilitatorUrl:
         config.defaultFacilitatorUrl ?? "https://x402-facilitator.coinbase.com",
+      allowedFacilitatorUrls: config.allowedFacilitatorUrls,
+      requireChallengeFacilitator: config.requireChallengeFacilitator ?? false,
       approvalPollIntervalMs: config.approvalPollIntervalMs,
       defaultApprovalTimeoutMs: config.defaultApprovalTimeoutMs,
       supportedCapabilities: config.facilitatorCapabilities,

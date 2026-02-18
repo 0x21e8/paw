@@ -85,7 +85,7 @@ export function ApprovalsPage() {
       const resolvedHistory = await Promise.all(
         candidates.map(async (candidate) => {
           try {
-            const detail = await call<GetRequestResponse>("get_request", candidate.id);
+            const detail = await call<GetRequestResponse>("get_request", candidate.id, []);
             const approvalEvent = (detail.audit_events ?? []).find(
               (event) =>
                 event.reason_code === "approval_approved" ||

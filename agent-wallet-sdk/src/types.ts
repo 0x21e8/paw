@@ -145,6 +145,8 @@ export interface AgentWalletConfig {
   inviteSecret?: string;
   configPath?: string;
   defaultFacilitatorUrl?: string;
+  requireChallengeFacilitator?: boolean;
+  allowedFacilitatorUrls?: string[];
   facilitatorCapabilities?: X402Capability[];
   approvalPollIntervalMs?: number;
   defaultApprovalTimeoutMs?: number;

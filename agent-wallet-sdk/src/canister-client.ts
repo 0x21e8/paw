@@ -715,6 +715,24 @@ export class AgentWalletCanisterClient {
   }
 
   async submitX402PaymentResult(input: SubmitX402PaymentResultInput): Promise<RequestStatus> {
+    const requestState = await this.getRequest(input.requestId);
+    if (
+      requestState.request.status === "PaidAndDelivered" ||
+      requestState.request.status === "PaymentFailed"
+    ) {
+      return requestState.request.status;
+    }
+
+    if (
+      requestState.request.status !== "SignedPaymentPayload" &&
+      requestState.request.status !== "SubmittedWithPaymentHeader"
+    ) {
+      throw new CanisterError(
+        "state_ambiguous_retry_blocked",
+        `x402 payment request ${input.requestId} is in ${requestState.request.status}`,
+      );
+    }
+
     return variantTag(
       unwrapResult(
         await this.actor.submit_x402_payment_result({

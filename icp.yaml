@@ -25,6 +25,9 @@ canisters:
 networks:
   - name: local
     mode: managed
+    gateway:
+      host: localhost
+      port: 8001
     ii: true
 
 environments:

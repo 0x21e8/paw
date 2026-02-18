@@ -12,6 +12,7 @@ import {
 } from "../lib/format";
 import { ApprovalDecisionButtons } from "./approvals/ApprovalDecisionButtons";
 import {
+  DEFAULT_PAGE,
   chainName,
   optionValue,
   principalToText,
@@ -28,6 +29,18 @@ type LoadState = "loading" | "ready" | "error";
 type CopyState = "idle" | "success" | "error";
 type RiskLevel = "Known" | "Unknown" | "Needs review" | "Flagged";
 
+type TokenMetadata = {
+  name: string | null;
+  symbol: string | null;
+  decimals: number | null;
+};
+
+type ExplorerContractInfo = {
+  summary: string;
+  verified: boolean | null;
+  contractName: string | null;
+};
+
 type ContractInsights = {
   state: "loading" | "ready" | "error";
   targetAddress: string;
@@ -38,6 +51,12 @@ type ContractInsights = {
   isUnknownDetails: boolean;
   showRawCalldata: boolean;
   rawCalldata: string | null;
+  tokenMetadata: TokenMetadata | null;
+  isContract: boolean | null;
+  sourceVerified: boolean | null;
+  contractName: string | null;
+  explorerUrl: string | null;
+  explorerName: string | null;
   message?: string;
 };
 
@@ -49,6 +68,8 @@ type IntentDetails = {
   targetContract: string | null;
   fields: Array<{ label: string; value: string; technical?: boolean }>;
   rawCalldata: string | null;
+  amountRaw: string | null;
+  amountLabel: string | null;
 };
 
 const KNOWN_SIGNATURES: Record<string, string> = {
@@ -74,6 +95,18 @@ const ALCHEMY_NETWORKS: Record<string, string> = {
   "8453": "base-mainnet",
   "11155111": "eth-sepolia",
   "84532": "base-sepolia",
+};
+
+const EXPLORER_ADDRESSES: Record<string, { name: string; addressBaseUrl: string }> = {
+  "1": { name: "Etherscan", addressBaseUrl: "https://etherscan.io/address/" },
+  "10": { name: "Optimistic Etherscan", addressBaseUrl: "https://optimistic.etherscan.io/address/" },
+  "56": { name: "BscScan", addressBaseUrl: "https://bscscan.com/address/" },
+  "137": { name: "PolygonScan", addressBaseUrl: "https://polygonscan.com/address/" },
+  "42161": { name: "Arbiscan", addressBaseUrl: "https://arbiscan.io/address/" },
+  "43114": { name: "Snowtrace", addressBaseUrl: "https://snowtrace.io/address/" },
+  "8453": { name: "BaseScan", addressBaseUrl: "https://basescan.org/address/" },
+  "84532": { name: "BaseScan", addressBaseUrl: "https://sepolia.basescan.org/address/" },
+  "11155111": { name: "Sepolia Etherscan", addressBaseUrl: "https://sepolia.etherscan.io/address/" },
 };
 
 export function ApprovalDetailsPage() {
@@ -109,7 +142,11 @@ export function ApprovalDetailsPage() {
     setError(null);
 
     try {
-      const response = await call<GetRequestResponse>("get_request", requestId);
+      const response = await call<GetRequestResponse>(
+        "get_request",
+        requestId,
+        DEFAULT_PAGE,
+      );
       setRequest(response.request);
       setAuditEvents(response.audit_events ?? []);
       setAuditTotal(Number(response.audit_events_total ?? BigInt(response.audit_events?.length ?? 0)));
@@ -226,6 +263,7 @@ export function ApprovalDetailsPage() {
         <>
           <RequestSummaryCard
             request={request}
+            intent={intentDetails}
             walletAddress={walletAddress}
             walletLabel={walletLabel}
             actionInFlight={actionInFlight}
@@ -233,31 +271,17 @@ export function ApprovalDetailsPage() {
             onDecision={handleDecision}
           />
 
-          <IntentCard intent={intentDetails} request={request} />
-
-          <ExecutionCard request={request} />
-
           <ContractInsightsCard
             chainId={intentDetails.chainId}
             targetAddress={intentDetails.targetContract}
             rawCalldata={intentDetails.rawCalldata}
+            amountRaw={intentDetails.amountRaw}
+            amountLabel={intentDetails.amountLabel}
           />
 
-          <AuditTimelineDisclosure events={auditEvents} total={auditTotal} />
+          <ExecutionCard request={request} />
 
-          <details className="details-disclosure card animate-in stagger-5" style={{ marginTop: "var(--space-5)" }}>
-            <summary>
-              <span>Advanced Technical Fields</span>
-              <span style={{ color: "var(--text-tertiary)", fontSize: "var(--text-xs)" }}>
-                Raw request fields
-              </span>
-            </summary>
-            <div className="card-body" style={{ display: "grid", gap: "var(--space-4)" }}>
-              <LabeledValue label="Method" value={request.intent.method} mono />
-              <LabeledValue label="Policy reason code" value={request.policy_explain?.reason_code ?? "—"} mono />
-              <LabeledValue label="Request explanation" value={request.explanation || "—"} />
-            </div>
-          </details>
+          <AuditTimelineDisclosure events={auditEvents} total={auditTotal} />
         </>
       )}
     </div>
@@ -266,6 +290,7 @@ export function ApprovalDetailsPage() {
 
 function RequestSummaryCard({
   request,
+  intent,
   walletAddress,
   walletLabel,
   actionInFlight,
@@ -273,6 +298,7 @@ function RequestSummaryCard({
   onDecision,
 }: {
   request: WalletRequest;
+  intent: IntentDetails;
   walletAddress: string | null;
   walletLabel: string | null;
   actionInFlight: boolean;
@@ -289,7 +315,7 @@ function RequestSummaryCard({
         <div>
           <h2>Request Summary</h2>
           <p style={{ marginTop: 4, color: "var(--text-tertiary)", fontSize: "var(--text-sm)" }}>
-            Start here: who submitted this, what policy decided, and current status.
+            Primary decision context for approval. Metadata is hidden by default.
           </p>
         </div>
         <span className={`badge badge-${statusBadge(request.status)}`}>
@@ -298,16 +324,6 @@ function RequestSummaryCard({
       </div>
 
       <div className="card-body approval-detail-grid">
-        <LabeledValue
-          label="Request ID"
-          helperText="Use this ID for support or audit lookups."
-          value={request.id}
-          copy
-          truncateValue
-          mono
-          copyLabel="Copy full request ID"
-        />
-
         <LabeledValue
           label="Policy decision"
           value={policyDecision || "—"}
@@ -320,80 +336,6 @@ function RequestSummaryCard({
           helperText={reasonCode ? `Reason code: ${reasonCode}` : undefined}
         />
 
-        <LabeledValue label="Created" value={formatNs(request.created_at_ns)} />
-        <LabeledValue label="Last updated" value={formatNs(request.updated_at_ns)} />
-
-        <LabeledValue
-          label="Wallet"
-          value={walletLabel ?? request.wallet_id}
-          helperText={walletLabel ? `Wallet ID: ${request.wallet_id}` : undefined}
-          mono={!walletLabel}
-          copy={!walletLabel}
-          copyLabel="Copy wallet ID"
-          truncateValue={!walletLabel}
-        />
-
-        <LabeledValue
-          label="Wallet address"
-          value={walletAddress ?? "Unavailable"}
-          mono
-          copy={Boolean(walletAddress)}
-          copyLabel="Copy wallet address"
-          truncateValue
-        />
-
-        <LabeledValue
-          label="Agent principal"
-          value={principalToText(request.agent_principal)}
-          mono
-          copy
-          truncateValue
-          copyLabel="Copy agent principal"
-        />
-
-        <LabeledValue
-          label="Submitted by"
-          value={principalToText(request.submitted_by)}
-          mono
-          copy
-          truncateValue
-          copyLabel="Copy submitted-by principal"
-        />
-      </div>
-
-      {isPendingApproval && (
-        <div className="card-footer" style={{ justifyContent: "space-between", alignItems: "center", flexWrap: "wrap" }}>
-          <span style={{ color: "var(--text-tertiary)", fontSize: "var(--text-xs)" }}>
-            This request is waiting for your decision.
-          </span>
-          <ApprovalDecisionButtons
-            requestId={request.id}
-            disabled={actionInFlight}
-            size="md"
-            onDecision={onDecision}
-          />
-        </div>
-      )}
-
-      <div aria-live="polite" style={{ minHeight: 20, padding: "0 var(--space-6) var(--space-4)", color: decisionFeedback.includes("approved") ? "var(--accent)" : decisionFeedback ? "var(--danger)" : "var(--text-tertiary)", fontSize: "var(--text-xs)" }}>
-        {decisionFeedback}
-      </div>
-    </div>
-  );
-}
-
-function IntentCard({ intent, request }: { intent: IntentDetails; request: WalletRequest }) {
-  return (
-    <div className="card animate-in stagger-2" style={{ marginBottom: "var(--space-5)" }}>
-      <div className="card-header" style={{ alignItems: "flex-start" }}>
-        <div>
-          <h2>Intent</h2>
-          <p style={{ marginTop: 4, color: "var(--text-tertiary)", fontSize: "var(--text-sm)" }}>
-            What action this request intends to execute.
-          </p>
-        </div>
-      </div>
-      <div className="card-body approval-detail-grid">
         <LabeledValue label="Method" value={intent.method} mono />
         <LabeledValue label="Network" value={intent.chainLabel} helperText={`Raw chain ID: ${intent.chainId}`} />
         <LabeledValue label="Intent type" value={intent.kind} />
@@ -415,6 +357,79 @@ function IntentCard({ intent, request }: { intent: IntentDetails; request: Walle
           value={request.explanation || "No explanation provided."}
         />
       </div>
+
+      {isPendingApproval && (
+        <div className="card-footer" style={{ justifyContent: "space-between", alignItems: "center", flexWrap: "wrap" }}>
+          <span style={{ color: "var(--text-tertiary)", fontSize: "var(--text-xs)" }}>
+            This request is waiting for your decision.
+          </span>
+          <ApprovalDecisionButtons
+            requestId={request.id}
+            disabled={actionInFlight}
+            size="md"
+            onDecision={onDecision}
+          />
+        </div>
+      )}
+
+      <details className="details-disclosure" style={{ margin: "0 var(--space-6) var(--space-4)" }}>
+        <summary>
+          <span>Request Metadata</span>
+          <span style={{ color: "var(--text-tertiary)", fontSize: "var(--text-xs)" }}>
+            IDs, timestamps, wallet, and principals
+          </span>
+        </summary>
+        <div className="approval-detail-grid" style={{ paddingTop: "var(--space-4)" }}>
+          <LabeledValue
+            label="Request ID"
+            helperText="Use this ID for support or audit lookups."
+            value={request.id}
+            copy
+            truncateValue
+            mono
+            copyLabel="Copy full request ID"
+          />
+          <LabeledValue
+            label="Wallet"
+            value={walletLabel ?? request.wallet_id}
+            helperText={walletLabel ? `Wallet ID: ${request.wallet_id}` : undefined}
+            mono={!walletLabel}
+            copy={!walletLabel}
+            copyLabel="Copy wallet ID"
+            truncateValue={!walletLabel}
+          />
+          <LabeledValue
+            label="Wallet address"
+            value={walletAddress ?? "Unavailable"}
+            mono
+            copy={Boolean(walletAddress)}
+            copyLabel="Copy wallet address"
+            truncateValue
+          />
+          <LabeledValue label="Created" value={formatNs(request.created_at_ns)} />
+          <LabeledValue label="Last updated" value={formatNs(request.updated_at_ns)} />
+          <LabeledValue
+            label="Agent principal"
+            value={principalToText(request.agent_principal)}
+            mono
+            copy
+            truncateValue
+            copyLabel="Copy agent principal"
+          />
+          <LabeledValue
+            label="Submitted by"
+            value={principalToText(request.submitted_by)}
+            mono
+            copy
+            truncateValue
+            copyLabel="Copy submitted-by principal"
+          />
+        </div>
+      </details>
+
+      <div aria-live="polite" style={{ minHeight: 20, padding: "0 var(--space-6) var(--space-4)", color: decisionFeedback.includes("approved") ? "var(--accent)" : decisionFeedback ? "var(--danger)" : "var(--text-tertiary)", fontSize: "var(--text-xs)" }}>
+        {decisionFeedback}
+      </div>
     </div>
   );
 }
@@ -426,17 +441,15 @@ function ExecutionCard({ request }: { request: WalletRequest }) {
   const signedTx = optionValue(request.signed_tx);
 
   return (
-    <div className="card animate-in stagger-3" style={{ marginBottom: "var(--space-5)" }}>
-      <div className="card-header" style={{ alignItems: "flex-start" }}>
-        <div>
-          <h2>Execution</h2>
-          <p style={{ marginTop: 4, color: "var(--text-tertiary)", fontSize: "var(--text-sm)" }}>
-            On-chain execution state and transaction metadata.
-          </p>
-        </div>
-      </div>
+    <details className="details-disclosure card animate-in stagger-4" style={{ marginBottom: "var(--space-5)" }}>
+      <summary>
+        <span>Execution</span>
+        <span style={{ color: "var(--text-tertiary)", fontSize: "var(--text-xs)" }}>
+          Post-approval and post-signing data
+        </span>
+      </summary>
 
-      <div className="card-body approval-detail-grid">
+      <div className="card-body approval-detail-grid" style={{ paddingTop: "var(--space-2)" }}>
         <LabeledValue
           label="Transaction hash"
           value={txHash ?? "Not available yet"}
@@ -471,7 +484,7 @@ function ExecutionCard({ request }: { request: WalletRequest }) {
           </div>
         </details>
       )}
-    </div>
+    </details>
   );
 }
 
@@ -479,10 +492,14 @@ function ContractInsightsCard({
   chainId,
   targetAddress,
   rawCalldata,
+  amountRaw,
+  amountLabel,
 }: {
   chainId: string;
   targetAddress: string | null;
   rawCalldata: string | null;
+  amountRaw: string | null;
+  amountLabel: string | null;
 }) {
   const cacheRef = useRef<Map<string, ContractInsights>>(new Map());
   const [insights, setInsights] = useState<ContractInsights | null>(null);
@@ -499,6 +516,12 @@ function ContractInsightsCard({
         isUnknownDetails: true,
         showRawCalldata: Boolean(rawCalldata),
         rawCalldata,
+        tokenMetadata: null,
+        isContract: null,
+        sourceVerified: null,
+        contractName: null,
+        explorerUrl: null,
+        explorerName: null,
       });
       return;
     }
@@ -521,6 +544,12 @@ function ContractInsightsCard({
       isUnknownDetails: true,
       showRawCalldata: Boolean(rawCalldata),
       rawCalldata,
+      tokenMetadata: null,
+      isContract: null,
+      sourceVerified: null,
+      contractName: null,
+      explorerUrl: null,
+      explorerName: null,
     });
 
     const load = async () => {
@@ -545,6 +574,12 @@ function ContractInsightsCard({
           isUnknownDetails: true,
           showRawCalldata: Boolean(rawCalldata),
           rawCalldata,
+          tokenMetadata: null,
+          isContract: null,
+          sourceVerified: null,
+          contractName: null,
+          explorerUrl: null,
+          explorerName: null,
           message:
             error instanceof Error
               ? error.message
@@ -560,14 +595,22 @@ function ContractInsightsCard({
   }, [chainId, rawCalldata, targetAddress]);
 
   const badgeTone = riskTone(insights?.risk ?? "Unknown");
+  const amountInTokenUnits =
+    insights?.tokenMetadata?.decimals != null && amountRaw
+      ? formatTokenUnits(
+          amountRaw,
+          insights.tokenMetadata.decimals,
+          insights.tokenMetadata.symbol,
+        )
+      : null;
 
   return (
-    <div className="card animate-in stagger-4" style={{ marginBottom: "var(--space-5)" }}>
+    <div className="card animate-in stagger-2" style={{ marginBottom: "var(--space-5)" }}>
       <div className="card-header" style={{ alignItems: "flex-start", gap: "var(--space-4)", flexWrap: "wrap" }}>
         <div>
           <h2>Contract Insights</h2>
           <p style={{ marginTop: 4, color: "var(--text-tertiary)", fontSize: "var(--text-sm)" }}>
-            Confidence-ranked contract details for the target address.
+            Contract authenticity and token details, prioritized for approval safety.
           </p>
         </div>
         <span className={`badge badge-${badgeTone}`}>{insights?.risk ?? "Unknown"}</span>
@@ -599,6 +642,62 @@ function ContractInsightsCard({
 
         {insights?.state === "ready" && (
           <>
+            <div className="approval-detail-grid">
+              <LabeledValue
+                label="Explorer source verification"
+                value={
+                  insights.sourceVerified == null
+                    ? "Unknown"
+                    : insights.sourceVerified
+                      ? "Verified"
+                      : "Not verified"
+                }
+              />
+              <LabeledValue
+                label="Bytecode at address"
+                value={
+                  insights.isContract == null
+                    ? "Unknown"
+                    : insights.isContract
+                      ? "Contract bytecode found"
+                      : "No bytecode found"
+                }
+              />
+              <LabeledValue
+                label="Contract name"
+                value={insights.contractName ?? "Unavailable"}
+              />
+              <LabeledValue
+                label="Token symbol"
+                value={insights.tokenMetadata?.symbol ?? "Unavailable"}
+              />
+              <LabeledValue
+                label="Token decimals"
+                value={
+                  insights.tokenMetadata?.decimals != null
+                    ? String(insights.tokenMetadata.decimals)
+                    : "Unavailable"
+                }
+              />
+              <LabeledValue
+                label={amountLabel ? `${amountLabel} (token units)` : "Amount (token units)"}
+                value={amountInTokenUnits ?? "Unavailable"}
+                helperText={
+                  amountInTokenUnits && amountRaw
+                    ? `Raw on-chain amount: ${amountRaw}`
+                    : undefined
+                }
+              />
+            </div>
+
+            {insights.explorerUrl && (
+              <div style={{ fontSize: "var(--text-sm)" }}>
+                <a href={insights.explorerUrl} target="_blank" rel="noreferrer">
+                  Open contract on {insights.explorerName ?? "explorer"}
+                </a>
+              </div>
+            )}
+
             <InsightGroup title="High confidence" items={insights.highConfidence} />
             <InsightGroup title="Medium confidence" items={insights.mediumConfidence} />
             <InsightGroup title="Lower confidence" items={insights.lowerConfidence} />
@@ -879,6 +978,8 @@ function deriveIntentDetails(request: WalletRequest): IntentDetails {
       targetContract: null,
       fields: [],
       rawCalldata: null,
+      amountRaw: null,
+      amountLabel: null,
     };
   }
 
@@ -895,10 +996,12 @@ function deriveIntentDetails(request: WalletRequest): IntentDetails {
       targetContract: token ?? (to.startsWith("0x") ? to : null),
       fields: [
         { label: "Recipient", value: to, technical: true },
-        { label: "Token contract", value: token ?? "Native token" , technical: Boolean(token) },
-        { label: "Amount", value: amount, technical: true },
+        { label: "Token contract", value: token ?? "Native token", technical: Boolean(token) },
+        { label: "Transfer amount (token units)", value: amount, technical: true },
       ],
       rawCalldata: null,
+      amountRaw: amount,
+      amountLabel: "Transfer amount",
     };
   }
 
@@ -912,9 +1015,15 @@ function deriveIntentDetails(request: WalletRequest): IntentDetails {
       fields: [
         { label: "Token contract", value: String(payload.token ?? "—"), technical: true },
         { label: "Spender", value: String(payload.spender ?? "—"), technical: true },
-        { label: "Allowance amount", value: String(payload.amount ?? "—"), technical: true },
+        {
+          label: "Allowance amount (raw units)",
+          value: String(payload.amount ?? "—"),
+          technical: true,
+        },
       ],
       rawCalldata: null,
+      amountRaw: String(payload.amount ?? ""),
+      amountLabel: "Allowance",
     };
   }
 
@@ -934,6 +1043,8 @@ function deriveIntentDetails(request: WalletRequest): IntentDetails {
         { label: "Native value", value: value ?? "0", technical: true },
       ],
       rawCalldata: calldata || null,
+      amountRaw: null,
+      amountLabel: null,
     };
   }
 
@@ -945,6 +1056,8 @@ function deriveIntentDetails(request: WalletRequest): IntentDetails {
     targetContract: null,
     fields: [],
     rawCalldata: null,
+    amountRaw: null,
+    amountLabel: null,
   };
 }
 
@@ -986,13 +1099,14 @@ async function fetchContractInsights(
 
   const rpcUrl = resolveRpcUrl(chainId);
   let isContract: boolean | null = null;
+  let tokenMetadata: TokenMetadata | null = null;
 
   if (rpcUrl) {
     try {
       const code = await rpcCall<string>(rpcUrl, "eth_getCode", [lowerAddress, "latest"], signal);
       isContract = Boolean(code && code !== "0x" && code !== "0x0");
       if (isContract) {
-        highConfidence.push("Bytecode found at this address (on-chain contract). ");
+        highConfidence.push("Bytecode found at this address (on-chain contract).");
       } else {
         highConfidence.push("No bytecode found at this address (likely externally owned account).");
       }
@@ -1001,12 +1115,12 @@ async function fetchContractInsights(
     }
 
     if (isContract) {
-      const metadata = await readErc20Metadata(rpcUrl, lowerAddress, signal);
-      if (metadata) {
+      tokenMetadata = await readErc20Metadata(rpcUrl, lowerAddress, signal);
+      if (tokenMetadata) {
         const tokenDetails: string[] = [];
-        if (metadata.name) tokenDetails.push(`name: ${metadata.name}`);
-        if (metadata.symbol) tokenDetails.push(`symbol: ${metadata.symbol}`);
-        if (metadata.decimals != null) tokenDetails.push(`decimals: ${metadata.decimals}`);
+        if (tokenMetadata.name) tokenDetails.push(`name: ${tokenMetadata.name}`);
+        if (tokenMetadata.symbol) tokenDetails.push(`symbol: ${tokenMetadata.symbol}`);
+        if (tokenMetadata.decimals != null) tokenDetails.push(`decimals: ${tokenMetadata.decimals}`);
         if (tokenDetails.length > 0) {
           highConfidence.push(`Token metadata response (${tokenDetails.join(", ")}).`);
         }
@@ -1019,11 +1133,23 @@ async function fetchContractInsights(
   }
 
   const explorer = await lookupExplorerContract(chainId, lowerAddress, signal);
-  if (explorer) {
-    lowerConfidence.push(explorer);
+  if (explorer.summary) {
+    lowerConfidence.push(explorer.summary);
+  }
+  if (explorer.verified === true) {
+    highConfidence.push("Explorer reports verified source code.");
+  } else if (explorer.verified === false) {
+    mediumConfidence.push("Explorer indicates source code is not verified.");
+  }
+  if (explorer.contractName) {
+    mediumConfidence.push(`Explorer contract label: ${explorer.contractName}.`);
   }
 
-  const hasVerifiedOrTokenSignal = highConfidence.some((item) => item.includes("Token metadata") || item.includes("Bytecode found"));
+  const hasTokenMetadata =
+    tokenMetadata != null &&
+    (tokenMetadata.name != null ||
+      tokenMetadata.symbol != null ||
+      tokenMetadata.decimals != null);
   const hasMediumSignal = mediumConfidence.some((item) => item.startsWith("Decoded function"));
   const isFlagged =
     (decodedSignature ?? "").toLowerCase().startsWith("setapprovalforall(") ||
@@ -1032,15 +1158,16 @@ async function fetchContractInsights(
   let risk: RiskLevel = "Unknown";
   if (isFlagged) {
     risk = "Flagged";
-  } else if (isContract && hasVerifiedOrTokenSignal) {
+  } else if (isContract && (explorer.verified === true || hasTokenMetadata)) {
     risk = "Known";
-  } else if (isContract && (hasMediumSignal || highConfidence.length > 0)) {
+  } else if (isContract && (hasMediumSignal || highConfidence.length > 0 || mediumConfidence.length > 0)) {
     risk = "Needs review";
   }
 
   const isUnknownDetails =
-    !highConfidence.some((item) => item.includes("Token metadata")) &&
-    !mediumConfidence.some((item) => item.startsWith("Decoded function"));
+    !hasTokenMetadata &&
+    !mediumConfidence.some((item) => item.startsWith("Decoded function")) &&
+    explorer.verified !== true;
 
   return {
     state: "ready",
@@ -1052,6 +1179,12 @@ async function fetchContractInsights(
     isUnknownDetails,
     showRawCalldata: Boolean(rawCalldata),
     rawCalldata,
+    tokenMetadata,
+    isContract,
+    sourceVerified: explorer.verified,
+    contractName: explorer.contractName,
+    explorerUrl: explorerAddressUrl(chainId, lowerAddress),
+    explorerName: resolveExplorer(chainId)?.name ?? null,
   };
 }
 
@@ -1079,11 +1212,15 @@ async function lookupExplorerContract(
   chainId: string,
   address: string,
   signal: AbortSignal,
-): Promise<string | null> {
+): Promise<ExplorerContractInfo> {
   const etherscanApiKey =
     (import.meta.env.VITE_ETHERSCAN_API_KEY as string | undefined)?.trim() ?? "";
   if (!etherscanApiKey) {
-    return "Explorer verification unavailable (missing VITE_ETHERSCAN_API_KEY).";
+    return {
+      summary: "Explorer verification unavailable (missing VITE_ETHERSCAN_API_KEY).",
+      verified: null,
+      contractName: null,
+    };
   }
 
   try {
@@ -1097,7 +1234,13 @@ async function lookupExplorerContract(
     const response = await fetch(`https://api.etherscan.io/v2/api?${query.toString()}`, {
       signal,
     });
-    if (!response.ok) return "Explorer verification lookup failed.";
+    if (!response.ok) {
+      return {
+        summary: "Explorer verification lookup failed.",
+        verified: null,
+        contractName: null,
+      };
+    }
 
     const payload = (await response.json()) as {
       status?: string;
@@ -1111,24 +1254,62 @@ async function lookupExplorerContract(
       const source = contract.SourceCode?.trim();
       const verified = Boolean(source && source !== "0" && source !== "[]");
       if (name && verified) {
-        return `Explorer verified contract: ${name}.`;
+        return {
+          summary: `Explorer verified contract: ${name}.`,
+          verified: true,
+          contractName: name,
+        };
       }
       if (name) {
-        return `Explorer label: ${name} (source not verified).`;
+        return {
+          summary: `Explorer label: ${name} (source not verified).`,
+          verified: false,
+          contractName: name,
+        };
       }
       if (verified) {
-        return "Explorer reports verified source code.";
+        return {
+          summary: "Explorer reports verified source code.",
+          verified: true,
+          contractName: null,
+        };
       }
-      return "Explorer has no verified source metadata for this address.";
+      return {
+        summary: "Explorer has no verified source metadata for this address.",
+        verified: false,
+        contractName: null,
+      };
     }
 
     if (payload.message) {
-      return `Explorer lookup: ${payload.message}.`;
+      return {
+        summary: `Explorer lookup: ${payload.message}.`,
+        verified: null,
+        contractName: null,
+      };
     }
-    return "Explorer returned no contract metadata.";
+    return {
+      summary: "Explorer returned no contract metadata.",
+      verified: null,
+      contractName: null,
+    };
   } catch {
-    return "Explorer verification lookup unavailable right now.";
+    return {
+      summary: "Explorer verification lookup unavailable right now.",
+      verified: null,
+      contractName: null,
+    };
   }
+}
+
+function resolveExplorer(chainId: string): { name: string; addressBaseUrl: string } | null {
+  return EXPLORER_ADDRESSES[chainId] ?? null;
+}
+
+function explorerAddressUrl(chainId: string, address: string): string | null {
+  const explorer = resolveExplorer(chainId);
+  if (!explorer) return null;
+  return `${explorer.addressBaseUrl}${address}`;
 }
 
 function resolveRpcUrl(chainId: string): string {
@@ -1273,6 +1454,31 @@ function decodeAbiNumber(value: string | null): number | null {
   try {
     const parsed = Number.parseInt(value.slice(2), 16);
     return Number.isFinite(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function formatTokenUnits(rawAmount: string, decimals: number, symbol: string | null): string | null {
+  if (!/^\d+$/.test(rawAmount)) return null;
+  if (decimals < 0 || decimals > 255) return null;
+
+  try {
+    const raw = BigInt(rawAmount);
+    const scale = 10n ** BigInt(decimals);
+    const whole = raw / scale;
+    const remainder = raw % scale;
+
+    if (remainder === 0n) {
+      return `${whole.toString()}${symbol ? ` ${symbol}` : ""}`;
+    }
+
+    const fractional = remainder.toString().padStart(decimals, "0");
+    const trimmed = fractional.replace(/0+$/g, "");
+    const compact = trimmed.length > 6 ? trimmed.slice(0, 6).replace(/0+$/g, "") : trimmed;
+
+    const value = compact.length > 0 ? `${whole.toString()}.${compact}` : whole.toString();
+    return `${value}${symbol ? ` ${symbol}` : ""}`;
   } catch {
     return null;
   }

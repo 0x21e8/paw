@@ -372,7 +372,7 @@ fn get_request(
 
 #[ic_cdk::query]
 fn list_pending_approvals(pagination: Option<PaginationInput>) -> ListPendingApprovalsResponse {
-    list_pending_approvals_internal(pagination)
+    list_pending_approvals_internal(ic_cdk::api::msg_caller(), pagination)
 }
 
 #[ic_cdk::query]
@@ -1870,12 +1870,26 @@ pub(crate) fn get_request_internal(
 }
 
 pub(crate) fn list_pending_approvals_internal(
+    caller: Principal,
     pagination: Option<PaginationInput>,
 ) -> ListPendingApprovalsResponse {
-    let all_pending_ids = store::pending_approval_ids();
+    let owned_wallet_ids: std::collections::HashSet<String> = store::list_wallets_by_owner(&caller)
+        .into_iter()
+        .map(|wallet| wallet.wallet_id)
+        .collect();
+
+    let pending_ids = store::pending_approval_ids()
+        .into_iter()
+        .filter(|request_id| {
+            store::get_request(request_id)
+                .map(|request| owned_wallet_ids.contains(&request.wallet_id))
+                .unwrap_or(false)
+        })
+        .collect::<Vec<_>>();
+
     let (offset, limit) = resolve_pagination(pagination.as_ref(), DEFAULT_PAGE_LIMIT);
 
-    let items = all_pending_ids
+    let items = pending_ids
         .iter()
         .skip(offset)
         .take(limit)
@@ -1891,7 +1905,7 @@ pub(crate) fn list_pending_approvals_internal(
 
     ListPendingApprovalsResponse {
         items,
-        total: all_pending_ids.len() as u64,
+        total: pending_ids.len() as u64,
     }
 }
 
@@ -3871,7 +3885,7 @@ mod tests {
         create_user_signup_invite_code_internal, create_wallet_internal,
         ensure_request_actor_with_audit, ethereum_address_from_sec1_pubkey,
         ethereum_address_from_uncompressed_pubkey, get_signup_policy_internal,
-        list_my_wallets_internal, map_policy_load_error,
+        list_my_wallets_internal, list_pending_approvals_internal, map_policy_load_error,
         persist_signed_evm_transaction_if_still_approved, persist_x402_header_if_still_approved,
         register_user_internal, set_wallet_policy_binding_internal,
         submit_agent_wallet_request_internal, wallet_derivation_path, AgentStatus,
@@ -4246,6 +4260,54 @@ mod tests {
         assert_eq!(event.from_status, Some(RequestStatus::Approved));
         assert_eq!(event.to_status, Some(RequestStatus::Approved));
         assert_eq!(event.timestamp_ns, 11);
+    }
+
+    #[test]
+    fn list_pending_approvals_filters_to_wallet_owner() {
+        store::reset_for_tests(vec![]);
+        let owner_a = principal(20);
+        let owner_b = principal(21);
+        let agent_a = principal(22);
+        let agent_b = principal(23);
+        let outsider = principal(24);
+
+        let wallet_a = "wlt-00000000000000000021";
+        let wallet_b = "wlt-00000000000000000022";
+        let request_a_id = "req-00000000000000000021";
+        let request_b_id = "req-00000000000000000022";
+
+        store::insert_wallet(active_wallet(wallet_a, owner_a, agent_a));
+        store::insert_wallet(active_wallet(wallet_b, owner_b, agent_b));
+
+        let mut request_a = approved_request(request_a_id, agent_a);
+        request_a.wallet_id = wallet_a.to_string();
+        request_a.status = RequestStatus::PendingApproval;
+        request_a.policy_decision = PolicyDecision::Escalate;
+        request_a.policy_explain.decision = PolicyDecision::Escalate;
+        store::insert_request(request_a);
+        store::insert_pending_approval(request_a_id);
+
+        let mut request_b = approved_request(request_b_id, agent_b);
+        request_b.wallet_id = wallet_b.to_string();
+        request_b.status = RequestStatus::PendingApproval;
+        request_b.policy_decision = PolicyDecision::Escalate;
+        request_b.policy_explain.decision = PolicyDecision::Escalate;
+        store::insert_request(request_b);
+        store::insert_pending_approval(request_b_id);
+
+        let owner_a_list = list_pending_approvals_internal(owner_a, None);
+        assert_eq!(owner_a_list.total, 1);
+        assert_eq!(owner_a_list.items.len(), 1);
+        assert_eq!(owner_a_list.items[0].request_id, request_a_id);
+
+        let owner_b_list = list_pending_approvals_internal(owner_b, None);
+        assert_eq!(owner_b_list.total, 1);
+        assert_eq!(owner_b_list.items.len(), 1);
+        assert_eq!(owner_b_list.items[0].request_id, request_b_id);
+
+        let outsider_list = list_pending_approvals_internal(outsider, None);
+        assert_eq!(outsider_list.total, 0);
+        assert!(outsider_list.items.is_empty());
     }
 
     #[test]

@@ -71,6 +71,112 @@ test("submitX402PaymentRequest maps canister error", async () => {
   );
 });
 
+test("submitX402PaymentResult skips callback when request is already terminal", async () => {
+  let callbackSubmitted = false;
+
+  const client = new AgentWalletCanisterClient({
+    actor: {
+      async get_request() {
+        return {
+          Ok: {
+            request: {
+              id: "req-3",
+              status: { PaidAndDelivered: null },
+              policy_decision: { AutoApprove: null },
+              terminal_block_number: [],
+              terminal_reason: [],
+              explanation: "x402",
+              created_at_ns: 1n,
+              updated_at_ns: 2n,
+              wallet_id: "wallet-1",
+              tx_hash: [],
+              dedup_key: [],
+              policy_explain: {
+                decision: { AutoApprove: null },
+                evaluated_policies: [],
+                failed_conditions: [],
+                matched_rules: [],
+                reason_code: "AUTO"
+              },
+            },
+            audit_events_total: 0n,
+            audit_events: [],
+          },
+        };
+      },
+      async submit_x402_payment_result() {
+        callbackSubmitted = true;
+        throw new Error("should not be called when callback is not needed");
+      },
+    },
+  });
+
+  const status = await client.submitX402PaymentResult({
+    requestId: "req-3",
+    submissionId: "sub-1",
+    result: "PaidAndDelivered",
+  });
+
+  assert.equal(status, "PaidAndDelivered");
+  assert.equal(callbackSubmitted, false);
+});
+
+test("submitX402PaymentResult blocks retries outside callback-ready states", async () => {
+  let callbackSubmitted = false;
+
+  const client = new AgentWalletCanisterClient({
+    actor: {
+      async get_request() {
+        return {
+          Ok: {
+            request: {
+              id: "req-4",
+              status: { Approved: null },
+              policy_decision: { AutoApprove: null },
+              terminal_block_number: [],
+              terminal_reason: [],
+              explanation: "x402",
+              created_at_ns: 1n,
+              updated_at_ns: 2n,
+              wallet_id: "wallet-1",
+              tx_hash: [],
+              dedup_key: [],
+              policy_explain: {
+                decision: { AutoApprove: null },
+                evaluated_policies: [],
+                failed_conditions: [],
+                matched_rules: [],
+                reason_code: "AUTO"
+              },
+            },
+            audit_events_total: 0n,
+            audit_events: [],
+          },
+        };
+      },
+      async submit_x402_payment_result() {
+        callbackSubmitted = true;
+        return { Ok: "Processing" };
+      },
+    },
+  });
+
+  await assert.rejects(
+    () =>
+      client.submitX402PaymentResult({
+        requestId: "req-4",
+        submissionId: "sub-1",
+        result: "PaidAndDelivered",
+      }),
+    (error) => {
+      assert.equal(error.reasonCode, "state_ambiguous_retry_blocked");
+      return true;
+    },
+  );
+
+  assert.equal(callbackSubmitted, false);
+});
+
 test("getRequest unwraps option fields", async () => {
   const client = new AgentWalletCanisterClient({
     actor: {

@@ -7,6 +7,7 @@ import type {
   BuildX402PaymentHeaderResult,
   PaymentOptions,
   RequestStatus,
+  GetRequestResult,
   SubmitRequestResult,
   X402Capability,
 } from "./types.js";
@@ -47,6 +48,116 @@ function getPaymentResponseHeader(response: { headers: Headers }): string | unde
   );
 }
 
+function normalizeFacilitatorUrl(value: string): string {
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return "";
+  }
+
+  try {
+    return new URL(trimmed).toString().replace(/\/+$/u, "");
+  } catch {
+    return trimmed.toLowerCase().replace(/\/+$/u, "");
+  }
+}
+
+function readStringField(value: unknown, ...candidateKeys: string[]): string | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return undefined;
+  }
+
+  const record = value as Record<string, unknown>;
+
+  for (const key of candidateKeys) {
+    const raw = record[key];
+    if (typeof raw === "string" && raw.trim()) {
+      return raw;
+    }
+    if (typeof raw === "object" && raw !== null && "url" in raw && typeof raw.url === "string") {
+      return raw.url;
+    }
+  }
+
+  return undefined;
+}
+
+function readFacilitatorFromObject(value: unknown): string | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return undefined;
+  }
+
+  const record = value as Record<string, unknown>;
+
+  return (
+    readStringField(
+      record,
+      "facilitator",
+      "facilitatorUrl",
+      "facilitator_url",
+      "facilitatorEndpoint",
+      "facilitator_endpoint",
+      "facilitatorEndpointUrl",
+      "facilitator_endpoint_url",
+    ) ??
+    readStringField(
+      record.resource,
+      "facilitator",
+      "facilitatorUrl",
+      "facilitator_url",
+      "facilitatorEndpoint",
+      "facilitator_endpoint",
+    ) ??
+    readStringField(
+      record.metadata,
+      "facilitator",
+      "facilitatorUrl",
+      "facilitator_url",
+      "facilitatorEndpoint",
+      "facilitator_endpoint",
+    ) ??
+    (Array.isArray(record.accepts) && record.accepts.length === 1
+      ? readStringField(
+          record.accepts[0],
+          "facilitator",
+          "facilitatorUrl",
+          "facilitator_url",
+          "facilitatorEndpoint",
+          "facilitator_endpoint",
+        )
+      : undefined)
+  );
+}
+
+function extractFacilitatorFromChallenge(headerValue: string): string | undefined {
+  if (!headerValue) {
+    return undefined;
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(headerValue);
+  } catch {
+    return undefined;
+  }
+
+  return readFacilitatorFromObject(parsed);
+}
+
+function isFacilitatorAllowed(candidate: string, allowlist: string[]): boolean {
+  if (!candidate) {
+    return false;
+  }
+
+  const normalizedCandidate = normalizeFacilitatorUrl(candidate);
+  if (!Array.isArray(allowlist) || allowlist.length === 0) {
+    return true;
+  }
+
+  return allowlist
+    .map((item) => normalizeFacilitatorUrl(item))
+    .some((allowed) => allowed && allowed === normalizedCandidate);
+}
+
 function canonicalPaymentHeaderFailureReason(paymentHeader: string): string | undefined {
   const prefix = "PAYMENT-SIGNATURE: x402v2:";
   if (!paymentHeader.startsWith(prefix)) {
@@ -59,6 +170,23 @@ function canonicalPaymentHeaderFailureReason(paymentHeader: string): string | un
   }
 
   return undefined;
+}
+
+function normalizeRequestStatus(value: unknown): RequestStatus | undefined {
+  if (typeof value === "string") {
+    return value as RequestStatus;
+  }
+
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return undefined;
+  }
+
+  const keys = Object.keys(value as Record<string, unknown>);
+  if (keys.length !== 1) {
+    return undefined;
+  }
+
+  return keys[0] as RequestStatus;
 }
 
 export interface X402PaymentEngineClient {
@@ -85,6 +213,7 @@ export interface X402PaymentEngineClient {
     failureDetail?: string;
     paymentResponse?: string;
   }): Promise<RequestStatus>;
+  getRequest?: (requestId: string) => Promise<GetRequestResult>;
 }
 
 export class X402PaymentEngine {
@@ -94,11 +223,15 @@ export class X402PaymentEngine {
   private readonly approvalPollIntervalMs: number;
   private readonly defaultApprovalTimeoutMs: number;
   private readonly supportedCapabilities: X402Capability[];
+  private readonly requireChallengeFacilitator: boolean;
+  private readonly allowedFacilitatorUrls: string[];
 
   constructor(input: {
     canisterClient: X402PaymentEngineClient;
     fetchFn?: typeof fetch;
     defaultFacilitatorUrl: string;
+    requireChallengeFacilitator?: boolean;
+    allowedFacilitatorUrls?: string[];
     approvalPollIntervalMs?: number;
     defaultApprovalTimeoutMs?: number;
     supportedCapabilities?: X402Capability[];
@@ -106,6 +239,8 @@ export class X402PaymentEngine {
     this.canisterClient = input.canisterClient;
     this.fetchFn = input.fetchFn ?? fetch;
     this.defaultFacilitatorUrl = input.defaultFacilitatorUrl;
+    this.requireChallengeFacilitator = input.requireChallengeFacilitator ?? false;
+    this.allowedFacilitatorUrls = input.allowedFacilitatorUrls ?? [];
     this.approvalPollIntervalMs = input.approvalPollIntervalMs ?? 2_000;
     this.defaultApprovalTimeoutMs = input.defaultApprovalTimeoutMs ?? 300_000;
     this.supportedCapabilities = input.supportedCapabilities ?? [
@@ -132,7 +267,46 @@ export class X402PaymentEngine {
 
     const normalizedPaymentRequiredHeader = normalizePaymentRequiredHeader(paymentRequiredHeader);
     const targetUrl = new URL(url);
-    const facilitatorUrl = opts.facilitatorUrl ?? this.defaultFacilitatorUrl;
+    const challengeFacilitatorUrl = extractFacilitatorFromChallenge(normalizedPaymentRequiredHeader);
+    const challengeUrlFromRequest = challengeFacilitatorUrl ?? opts.facilitatorUrl;
+
+    if (this.requireChallengeFacilitator && !challengeFacilitatorUrl) {
+      throw new PaymentFailedError(
+        "unknown",
+        "ProtectedResource",
+        "x402 facilitator must be provided in payment challenge metadata",
+        "x402_facilitator_not_allowed",
+      );
+    }
+
+    const getRequestStatus = async (
+      requestId: string,
+    ): Promise<RequestStatus | undefined> => {
+      const fetchRequest = this.canisterClient.getRequest;
+      if (typeof fetchRequest !== "function") {
+        return undefined;
+      }
+
+        const state = await fetchRequest(requestId);
+            return normalizeRequestStatus(state?.request?.status);
+        };
+
+    const facilitatorUrl = (() => {
+      if (!challengeUrlFromRequest) {
+        return this.defaultFacilitatorUrl;
+      }
+
+      if (!isFacilitatorAllowed(challengeUrlFromRequest, this.allowedFacilitatorUrls)) {
+        throw new PaymentFailedError(
+          "unknown",
+          "Facilitator",
+          `Facilitator ${challengeUrlFromRequest} is not allowed for x402 challenge payment`,
+          "x402_facilitator_not_allowed",
+        );
+      }
+
+      return challengeUrlFromRequest;
+    })();
     const explanation = opts.explanation ?? `x402 payment for ${targetUrl.toString()}`;
 
     const submitted = await this.canisterClient.submitX402PaymentRequest({
@@ -191,8 +365,34 @@ export class X402PaymentEngine {
     });
 
     const paymentResponse = getPaymentResponseHeader(paidResponse);
+    const preCallbackStatus = await getRequestStatus(submitted.requestId);
+    if (preCallbackStatus === "PaidAndDelivered" || preCallbackStatus === "PaymentFailed") {
+      if (!paidResponse.ok || preCallbackStatus === "PaymentFailed") {
+        throw new PaymentFailedError(
+          submitted.requestId,
+          "ProtectedResource",
+          `x402 request ${submitted.requestId} is in terminal state ${preCallbackStatus}`,
+          "state_ambiguous_retry_blocked",
+        );
+      }
 
-    await this.canisterClient.submitX402PaymentResult({
+      return paidResponse;
+    }
+
+    if (
+      preCallbackStatus !== undefined &&
+      preCallbackStatus !== "SignedPaymentPayload" &&
+      preCallbackStatus !== "SubmittedWithPaymentHeader"
+    ) {
+      throw new PaymentFailedError(
+        submitted.requestId,
+        "ProtectedResource",
+        `x402 request ${submitted.requestId} is in invalid callback state ${preCallbackStatus}`,
+        "state_ambiguous_retry_blocked",
+      );
+    }
+
+    const callbackStatus = await this.canisterClient.submitX402PaymentResult({
       requestId: submitted.requestId,
       submissionId: createSubmissionId(),
       result: paidResponse.ok ? "PaidAndDelivered" : "PaymentFailed",
@@ -201,8 +401,12 @@ export class X402PaymentEngine {
       paymentResponse,
     });
 
-    if (!paidResponse.ok) {
-      throw new PaymentFailedError(submitted.requestId, "ProtectedResource", `HTTP ${paidResponse.status}`);
+    if (!paidResponse.ok || callbackStatus !== "PaidAndDelivered") {
+      const failureDetail = paidResponse.ok
+        ? `x402 callback ended in state ${callbackStatus}`
+        : `HTTP ${paidResponse.status}`;
+
+      throw new PaymentFailedError(submitted.requestId, "ProtectedResource", failureDetail);
     }
 
     return paidResponse;

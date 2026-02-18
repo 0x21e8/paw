@@ -3,6 +3,11 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import {
+  CLI_EXIT_CODES,
+  mapReasonCodeToExitCode,
+  resolveFailureExitCode,
+} from "../dist/src/agent-wallet-cli.js";
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
 const sdkRoot = path.resolve(testDir, "..");
@@ -34,7 +39,7 @@ function assertCommonEnvelopeFields(envelope, expectedOk, expectedCommand) {
 
 test("canonical CLI writes JSON error envelope to stderr", () => {
   const result = runCanonicalCli([]);
-  assert.equal(result.status, 1);
+  assert.equal(result.status, CLI_EXIT_CODES.usageValidation);
   assert.equal(result.stdout, "");
 
   const envelope = parseSingleJsonLine(result.stderr, "stderr");
@@ -61,8 +66,47 @@ test("canonical CLI writes JSON success envelope to stdout", () => {
 
 test("unknown command failures preserve the attempted command id", () => {
   const result = runCanonicalCli(["not-a-real-command"]);
-  assert.equal(result.status, 1);
+  assert.equal(result.status, CLI_EXIT_CODES.usageValidation);
 
   const envelope = parseSingleJsonLine(result.stderr, "stderr");
   assertCommonEnvelopeFields(envelope, false, "not-a-real-command");
+});
+
+test("reason code mapping to exit codes is deterministic", () => {
+  const cases = [
+    ["policy_default_deny", CLI_EXIT_CODES.policyDenied],
+    ["default_deny", CLI_EXIT_CODES.policyDenied],
+    ["preflight_invalid_to", CLI_EXIT_CODES.executionInvalid],
+    ["execution_invalid_nonce", CLI_EXIT_CODES.executionInvalid],
+    ["duplicate_dedup_key", CLI_EXIT_CODES.replayConflict],
+    ["x402_nonce_replay", CLI_EXIT_CODES.replayConflict],
+    ["x402_invalid_version", CLI_EXIT_CODES.x402Failure],
+    ["x402_timeout_exceeded", CLI_EXIT_CODES.deadlineExceeded],
+    ["unauthorized_callback_caller", CLI_EXIT_CODES.callbackViolation],
+    ["invalid_transition::created_approved", CLI_EXIT_CODES.callbackViolation],
+    ["invite_not_found", CLI_EXIT_CODES.authIdentityOnboarding],
+    ["agent_not_active", CLI_EXIT_CODES.authIdentityOnboarding],
+    ["rpc_missing_for_chain", CLI_EXIT_CODES.configBootstrap],
+  ];
+
+  for (const [reasonCode, expected] of cases) {
+    assert.equal(mapReasonCodeToExitCode(reasonCode), expected, reasonCode);
+  }
+});
+
+test("failure resolution falls back deterministically when reason code is missing", () => {
+  assert.equal(
+    resolveFailureExitCode(new Error("Timed out waiting for request approval: req-1"), {}),
+    CLI_EXIT_CODES.approvalTimeout,
+  );
+  assert.equal(
+    resolveFailureExitCode(new Error("RPC HTTP 503: upstream unavailable"), {
+      error: { category: "transport" },
+    }),
+    CLI_EXIT_CODES.upstreamTransport,
+  );
+  assert.equal(
+    resolveFailureExitCode(new Error("unexpected"), { error: { category: "internal" } }),
+    CLI_EXIT_CODES.internalUnexpected,
+  );
 });

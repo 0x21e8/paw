@@ -244,6 +244,21 @@ function parseEnvelopeOptions(values) {
 }
 
 const CLI_SCHEMA_VERSION = "aw-cli.v1";
+export const CLI_EXIT_CODES = Object.freeze({
+  success: 0,
+  usageValidation: 2,
+  configBootstrap: 3,
+  authIdentityOnboarding: 4,
+  policyDenied: 6,
+  approvalTimeout: 7,
+  executionInvalid: 8,
+  replayConflict: 9,
+  x402Failure: 10,
+  callbackViolation: 11,
+  deadlineExceeded: 12,
+  upstreamTransport: 13,
+  internalUnexpected: 14,
+});
 
 function stringifyJson(value) {
   return JSON.stringify(value, (_key, candidate) => {
@@ -366,6 +381,192 @@ function classifyErrorCategory(error, reasonCode) {
 function inferRetryable(error) {
   const message = error instanceof Error ? error.message : String(error);
   return /timeout|temporar|transient|network|RPC HTTP 5/i.test(message);
+}
+
+function normalizeReasonCode(reasonCode) {
+  if (typeof reasonCode !== "string") {
+    return "";
+  }
+
+  return reasonCode.trim().toLowerCase();
+}
+
+function reasonCodeIs(reasonCode, value) {
+  return reasonCode === value;
+}
+
+function reasonCodeHasPrefix(reasonCode, prefix) {
+  return reasonCode.startsWith(`${prefix}_`) || reasonCode.startsWith(`${prefix}::`);
+}
+
+export function mapReasonCodeToExitCode(reasonCode) {
+  const normalized = normalizeReasonCode(reasonCode);
+  if (!normalized) {
+    return undefined;
+  }
+
+  if (reasonCodeIs(normalized, "x402_timeout_exceeded")) {
+    return CLI_EXIT_CODES.deadlineExceeded;
+  }
+
+  if (
+    reasonCodeIs(normalized, "unauthorized_callback_caller") ||
+    normalized.startsWith("invalid_transition::")
+  ) {
+    return CLI_EXIT_CODES.callbackViolation;
+  }
+
+  if (
+    reasonCodeIs(normalized, "duplicate_dedup_key") ||
+    reasonCodeIs(normalized, "replay_tx_hash") ||
+    reasonCodeIs(normalized, "x402_nonce_replay") ||
+    reasonCodeIs(normalized, "x402_result_replay") ||
+    reasonCodeIs(normalized, "tx_hash_already_recorded")
+  ) {
+    return CLI_EXIT_CODES.replayConflict;
+  }
+
+  if (
+    normalized.startsWith("preflight_") ||
+    normalized.startsWith("execution_invalid_") ||
+    reasonCodeIs(normalized, "execution_fee_cap_exceeded")
+  ) {
+    return CLI_EXIT_CODES.executionInvalid;
+  }
+
+  if (reasonCodeIs(normalized, "rpc_missing_for_chain")) {
+    return CLI_EXIT_CODES.configBootstrap;
+  }
+
+  if (
+    reasonCodeIs(normalized, "default_deny") ||
+    normalized.startsWith("policy_") ||
+    reasonCodeHasPrefix(normalized, "policy")
+  ) {
+    return CLI_EXIT_CODES.policyDenied;
+  }
+
+  if (
+    normalized.startsWith("invite_") ||
+    normalized.startsWith("signup_invite_") ||
+    normalized.startsWith("agent_") ||
+    normalized.startsWith("user_") ||
+    reasonCodeIs(normalized, "anonymous_principal_not_allowed") ||
+    reasonCodeIs(normalized, "unauthorized_signer")
+  ) {
+    return CLI_EXIT_CODES.authIdentityOnboarding;
+  }
+
+  if (normalized.startsWith("x402_")) {
+    return CLI_EXIT_CODES.x402Failure;
+  }
+
+  if (normalized.startsWith("config_") || normalized.startsWith("bootstrap_")) {
+    return CLI_EXIT_CODES.configBootstrap;
+  }
+
+  return undefined;
+}
+
+function normalizeErrorMessage(error) {
+  if (error instanceof Error) {
+    return error.message;
+  }
+
+  return String(error);
+}
+
+function isConfigBootstrapMessage(message) {
+  return (
+    message.includes("Missing canister id") ||
+    message.includes("Bootstrap ") ||
+    message.includes("Invalid invite credentials") ||
+    message.includes("Unsupported bootstrap config version") ||
+    message.includes("Invalid bootstrap config file")
+  );
+}
+
+function isApprovalTimeout(message, status) {
+  if (status === "PendingApproval") {
+    return true;
+  }
+
+  return /timed out waiting for request approval/i.test(message);
+}
+
+function isDeadlineExceeded(message) {
+  return /\bdeadline\b|\btimeout\b|\btimed out\b/i.test(message);
+}
+
+function isTransportMessage(message) {
+  return (
+    message.includes("RPC HTTP") ||
+    message.includes("RPC error") ||
+    message.includes("fetch failed") ||
+    /\bECONNREFUSED\b|\bECONNRESET\b|\bENOTFOUND\b|\bEAI_AGAIN\b|\bETIMEDOUT\b/i.test(message)
+  );
+}
+
+export function resolveFailureExitCode(error, errorEnvelope = {}) {
+  const reasonCode = errorEnvelope.reasonCode;
+  const mappedByReason = mapReasonCodeToExitCode(reasonCode);
+  if (mappedByReason !== undefined) {
+    return mappedByReason;
+  }
+
+  const category = errorEnvelope?.error?.category;
+  const status = errorEnvelope?.status;
+  const message = normalizeErrorMessage(error);
+
+  if (isApprovalTimeout(message, status)) {
+    return CLI_EXIT_CODES.approvalTimeout;
+  }
+
+  if (category === "usage" || category === "validation") {
+    return CLI_EXIT_CODES.usageValidation;
+  }
+
+  if (isConfigBootstrapMessage(message)) {
+    return CLI_EXIT_CODES.configBootstrap;
+  }
+
+  if (
+    /\binvite_|agent_not_active|agent_not_found|anonymous_principal_not_allowed\b/i.test(message)
+  ) {
+    return CLI_EXIT_CODES.authIdentityOnboarding;
+  }
+
+  if (category === "policy") {
+    return CLI_EXIT_CODES.policyDenied;
+  }
+
+  if (/\bpreflight_|execution_invalid_|execution_fee_cap_exceeded\b/i.test(message)) {
+    return CLI_EXIT_CODES.executionInvalid;
+  }
+
+  if (/\bduplicate_dedup_key|replay_tx_hash|x402_nonce_replay|x402_result_replay\b/i.test(message)) {
+    return CLI_EXIT_CODES.replayConflict;
+  }
+
+  if (
+    /\bunauthorized_callback_caller|invalid_transition::/i.test(message)
+  ) {
+    return CLI_EXIT_CODES.callbackViolation;
+  }
+
+  if (isDeadlineExceeded(message)) {
+    return CLI_EXIT_CODES.deadlineExceeded;
+  }
+
+  if (category === "transport" || isTransportMessage(message)) {
+    return CLI_EXIT_CODES.upstreamTransport;
+  }
+
+  if (/\bx402_/i.test(message) || /\bx402\b/i.test(message)) {
+    return CLI_EXIT_CODES.x402Failure;
+  }
+
+  return CLI_EXIT_CODES.internalUnexpected;
 }
 
 function buildSuccessEnvelope(command, traceId, result) {
@@ -761,11 +962,30 @@ async function runBindPolicy(policyClient, argv) {
 export async function runCli(argv = process.argv.slice(2)) {
   const command = argv[0];
   const commandArgs = argv.slice(1);
+  const supportedCommands = new Set([
+    "fetch",
+    "transfer",
+    "approve",
+    "call",
+    "sign-tx",
+    "send-raw",
+    "execute",
+    "info",
+    "draft",
+    "create",
+    "simulate",
+    "activate",
+    "bind",
+  ]);
 
   if (!command) {
     throw new Error(
       "Usage: agent-wallet-cli.mjs <fetch|transfer|approve|call|sign-tx|send-raw|execute|info|draft|simulate|create|activate|bind> [options]",
     );
+  }
+
+  if (!supportedCommands.has(command)) {
+    throw new Error(`Unknown command: ${command}`);
   }
 
   const context = await loadCommandContext(command);
@@ -874,10 +1094,11 @@ export async function main(argv = process.argv.slice(2)) {
   try {
     const response = await runCli(argv);
     writeStdoutJson(buildSuccessEnvelope(response.command, traceId, response.result));
-    return 0;
+    return CLI_EXIT_CODES.success;
   } catch (error) {
-    writeStderrJson(buildErrorEnvelope(command, traceId, error));
-    return 1;
+    const errorEnvelope = buildErrorEnvelope(command, traceId, error);
+    writeStderrJson(errorEnvelope);
+    return resolveFailureExitCode(error, errorEnvelope);
   }
 }
 

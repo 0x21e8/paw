@@ -1,4 +1,5 @@
 import {
+  CanisterError,
   ApprovalTimeoutError,
   PaymentFailedError,
   PolicyDeniedError,
@@ -297,10 +298,38 @@ export class X402PaymentEngine {
       if (typeof fetchRequest !== "function") {
         return undefined;
       }
+      const state = await fetchRequest(requestId);
+      return normalizeRequestStatus(state?.request?.status);
+    };
 
-        const state = await fetchRequest(requestId);
-            return normalizeRequestStatus(state?.request?.status);
-        };
+    const submitCallbackWithReplaySafety = async (input: {
+      requestId: string;
+      submissionId: string;
+      result: "PaymentFailed" | "PaidAndDelivered";
+      failureSource?: "Facilitator" | "ProtectedResource";
+      failureDetail?: string;
+      paymentResponse?: string;
+    }) => {
+      try {
+        return await this.canisterClient.submitX402PaymentResult(input);
+      } catch (error) {
+        if (!(error instanceof CanisterError) || error.reasonCode !== "x402_result_replay") {
+          throw error;
+        }
+
+        const replayState = await getRequestStatus(input.requestId);
+        if (replayState === "PaidAndDelivered" || replayState === "PaymentFailed") {
+          return replayState;
+        }
+
+        throw new PaymentFailedError(
+          input.requestId,
+          input.failureSource,
+          `x402 request ${input.requestId} is in ambiguous callback state ${replayState ?? "unknown"}`,
+          "state_ambiguous_retry_blocked",
+        );
+      }
+    };
 
     const facilitatorUrl = (() => {
       if (!challengeUrlFromRequest) {
@@ -410,7 +439,7 @@ export class X402PaymentEngine {
     const callbackSubmissionId = createDeterministicSubmissionId(
       `${submitted.requestId}:${builtHeader.paymentHeader}:${paidResponse.status}`,
     );
-    const callbackStatus = await this.canisterClient.submitX402PaymentResult({
+    const callbackStatus = await submitCallbackWithReplaySafety({
       requestId: submitted.requestId,
       submissionId: callbackSubmissionId,
       result: paidResponse.ok ? "PaidAndDelivered" : "PaymentFailed",

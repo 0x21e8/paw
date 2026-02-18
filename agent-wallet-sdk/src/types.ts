@@ -323,6 +323,11 @@ export interface GetRequestResult {
   auditEvents: unknown[];
 }
 
+export interface ListWalletRequestsResult {
+  items: AgentWalletRequest[];
+  total: bigint;
+}
+
 export interface WalletInfo {
   principal: string;
   walletId: string;
@@ -493,6 +498,40 @@ export interface AgentWalletActor {
       };
       audit_events_total: bigint;
       audit_events: unknown[];
+    }>
+  >;
+  list_wallet_requests(
+    walletId: string,
+    pagination: [] | [{ offset: [] | [bigint]; limit: [] | [bigint] }],
+  ): Promise<
+    CandidResult<{
+      total: bigint;
+      items: Array<{
+        id: string;
+        status: unknown;
+        policy_decision: unknown;
+        terminal_block_number: [] | [bigint];
+        explanation: string;
+        terminal_reason: [] | [string];
+        signed_tx: [] | [unknown];
+        agent_principal: unknown;
+        updated_at_ns: bigint;
+        x402_payment: [] | [unknown];
+        policy_explain: {
+          decision: unknown;
+          evaluated_policies: string[];
+          failed_conditions: string[];
+          matched_rules: string[];
+          reason_code: string;
+        };
+        spend_hold_released_at_ns: [] | [bigint];
+        created_at_ns: bigint;
+        intent: unknown;
+        dedup_key: [] | [string];
+        tx_hash: [] | [string];
+        wallet_id: string;
+        submitted_by: unknown;
+      }>;
     }>
   >;
   build_signed_evm_transaction(input: {

@@ -625,13 +625,42 @@ function resolveCommandId(rawCommand, rawSubcommand) {
     return "x402";
   }
 
+  if (rawCommand === "request") {
+    if (rawSubcommand === "list") {
+      return "request.list";
+    }
+    return "request";
+  }
+
+  if (rawCommand === "send") {
+    return "send";
+  }
+
+  if (rawCommand === "tx") {
+    if (rawSubcommand === "submit-network") {
+      return "tx.submit-network";
+    }
+    if (rawSubcommand === "sign") {
+      return "tx.sign";
+    }
+    if (rawSubcommand === "send-raw") {
+      return "tx.send-raw";
+    }
+    if (rawSubcommand === "callback-hash") {
+      return "tx.callback-hash";
+    }
+    if (rawSubcommand === "callback-finality") {
+      return "tx.callback-finality";
+    }
+    return "tx";
+  }
+
   const commandMap = {
     transfer: "send.transfer",
     approve: "send.approve",
     call: "send.call",
     "sign-tx": "tx.sign",
     "send-raw": "tx.send-raw",
-    execute: "tx.submit-network",
     info: "wallet.show",
     draft: "policy.draft",
     create: "policy.create",
@@ -1327,7 +1356,6 @@ async function runExecute(wallet, argv, runtime) {
       }
     : undefined;
   const provider = createJsonRpcProvider(rpcUrl, parseHeaders(values.header));
-
   const result = await wallet.executeRequest(
     values["request-id"],
     provider,
@@ -1339,7 +1367,10 @@ async function runExecute(wallet, argv, runtime) {
       : {},
   );
 
-  return result;
+  return {
+    ...result,
+    status: result.status ?? result.callbackStatus,
+  };
 }
 
 async function runInfo(wallet) {
@@ -1464,6 +1495,21 @@ function parseWalletBalanceInput(argv, runtime) {
   };
 }
 
+function parseRequestListInput(argv, runtime) {
+  const { values } = parseArgs({
+    args: argv,
+    options: {
+      "wallet-id": { type: "string" },
+      "dedup-key": { type: "string" },
+    },
+  });
+
+  return {
+    walletId: values["wallet-id"],
+    dedupKey: values["dedup-key"] ?? runtime.dedupKey,
+  };
+}
+
 async function runWalletBalance(wallet, input) {
   const info = await wallet.getWalletInfo();
   if (input.walletId && input.walletId !== info.walletId) {
@@ -1527,6 +1573,205 @@ async function runWalletBalance(wallet, input) {
     blockTag: input.blockTag,
     nativeBalance,
     tokenBalances,
+  };
+}
+
+function parseSendInput(argv, runtime) {
+  const { values } = parseArgs({
+    args: argv,
+    options: {
+      "chain-id": { type: "string" },
+      token: { type: "string" },
+      to: { type: "string" },
+      amount: { type: "string" },
+      explanation: { type: "string" },
+      "dedup-key": { type: "string" },
+      "wallet-id": { type: "string" },
+      "wait-for-approval": { type: "boolean" },
+      "approval-timeout-ms": { type: "string" },
+      "approval-interval-ms": { type: "string" },
+      "rpc-url": { type: "string" },
+      header: { type: "string", multiple: true },
+      nonce: { type: "string" },
+      "gas-limit": { type: "string" },
+      "max-fee-per-gas": { type: "string" },
+      "max-priority-fee-per-gas": { type: "string" },
+    },
+  });
+
+  if (!values["chain-id"] || !values.to || !values.amount || !values.explanation) {
+    throw new Error("send requires --chain-id, --to, --amount, and --explanation");
+  }
+
+  const dedupKey = values["dedup-key"] ?? runtime.dedupKey;
+  if (!dedupKey) {
+    throw new Error("send requires --dedup-key");
+  }
+
+  const hasExecutionEnvelope = Boolean(
+    values.nonce
+      || values["gas-limit"]
+      || values["max-fee-per-gas"]
+      || values["max-priority-fee-per-gas"],
+  );
+  const envelopeOptions = hasExecutionEnvelope ? parseEnvelopeOptions(values) : {};
+  const rpcUrl = values["rpc-url"] ?? runtime.rpcUrl;
+  const headers = parseHeaders(values.header);
+  const waitForApproval = values["wait-for-approval"]
+    ? {
+        timeoutMs: parseOptionalPositiveInteger(
+          values["approval-timeout-ms"],
+          "--approval-timeout-ms",
+        ) ?? runtime.timeoutMs,
+        intervalMs: parseOptionalPositiveInteger(
+          values["approval-interval-ms"],
+          "--approval-interval-ms",
+        ) ?? runtime.pollIntervalMs,
+      }
+    : undefined;
+
+  const hasExecutionOptions = Boolean(
+    values["rpc-url"]
+      || values.nonce
+      || values["gas-limit"]
+      || values["max-fee-per-gas"]
+      || values["max-priority-fee-per-gas"]
+      || values["wait-for-approval"]
+      || values.header !== undefined,
+  );
+
+  return {
+    request: {
+      chainId: Number(values["chain-id"]),
+      token: values.token,
+      to: values.to,
+      amount: values.amount,
+      explanation: values.explanation,
+      dedupKey,
+      walletId: values["wallet-id"],
+    },
+    execution:
+      hasExecutionOptions
+        ? {
+            rpcUrl,
+            envelopeOptions,
+            headers,
+            waitForApproval,
+          }
+        : undefined,
+  };
+}
+
+async function runSend(wallet, parsedInput) {
+  const { request, execution } = parsedInput;
+  const result = await wallet.send(request);
+  const normalizedResult = {
+    ...result,
+    intentType: result.intentType ?? "Transfer",
+  };
+
+  if (!execution) {
+    return normalizedResult;
+  }
+
+  if (!execution.rpcUrl) {
+    throw new Error("send requires --rpc-url or --rpc-url in runtime when execution options are provided");
+  }
+
+  const provider = createJsonRpcProvider(execution.rpcUrl, execution.headers);
+  const executeResult = await wallet.executeRequest(
+    result.requestId,
+    provider,
+    execution.envelopeOptions,
+    execution.waitForApproval ? { waitForApproval: execution.waitForApproval } : {},
+  );
+
+  return {
+    ...normalizedResult,
+    ...executeResult,
+    status: executeResult.status ?? executeResult.callbackStatus ?? normalizedResult.status,
+    broadcastTxHash: executeResult.broadcastTxHash ?? normalizedResult.broadcastTxHash,
+  };
+}
+
+function parseTxCallbackHashInput(argv) {
+  const { values } = parseArgs({
+    args: argv,
+    options: {
+      "request-id": { type: "string" },
+      "tx-hash": { type: "string" },
+    },
+  });
+
+  if (!values["request-id"] || !values["tx-hash"]) {
+    throw new Error("tx callback-hash requires --request-id and --tx-hash");
+  }
+
+  return {
+    requestId: values["request-id"],
+    txHash: values["tx-hash"],
+  };
+}
+
+async function runTxCallbackHash(wallet, argv) {
+  const input = parseTxCallbackHashInput(argv);
+  const status = await wallet.submitTxHash(input.requestId, input.txHash);
+  return {
+    status,
+    callbackStatus: status,
+  };
+}
+
+function parseTxCallbackFinalityInput(argv) {
+  const { values } = parseArgs({
+    args: argv,
+    options: {
+      "request-id": { type: "string" },
+      status: { type: "string" },
+      "block-number": { type: "string" },
+      reason: { type: "string" },
+    },
+  });
+
+  if (!values["request-id"] || !values.status || !values["block-number"]) {
+    throw new Error("tx callback-finality requires --request-id --status and --block-number");
+  }
+
+  return {
+    requestId: values["request-id"],
+    status: values.status,
+    blockNumber: BigInt(values["block-number"]),
+    reason: values.reason,
+  };
+}
+
+async function runTxCallbackFinality(wallet, argv) {
+  const input = parseTxCallbackFinalityInput(argv);
+  const finalityStatus = await wallet.submitTxFinality(input);
+  return {
+    status: finalityStatus,
+    finalityStatus,
+  };
+}
+
+async function runRequestList(policyClient, wallet, input) {
+  const walletInfo = await wallet.getWalletInfo();
+  const walletId = input.walletId ?? walletInfo.walletId;
+  if (input.walletId && input.walletId !== walletInfo.walletId) {
+    throw new Error("request list resolved wallet id does not match --wallet-id");
+  }
+
+  const requestList = await policyClient.listWalletRequests(walletId);
+  const items = input.dedupKey
+    ? requestList.items.filter((request) => request.dedupKey === input.dedupKey)
+    : requestList.items;
+
+  return {
+    walletId,
+    total: requestList.total,
+    filteredTotal: BigInt(items.length),
+    dedupKey: input.dedupKey,
+    items,
   };
 }
 
@@ -1809,12 +2054,14 @@ const SUPPORTED_COMMANDS = new Set([
   "auth",
   "wallet",
   "x402",
+  "send",
   "transfer",
   "approve",
   "call",
+  "tx",
   "sign-tx",
   "send-raw",
-  "execute",
+  "request",
   "info",
   "draft",
   "create",
@@ -1825,9 +2072,10 @@ const SUPPORTED_COMMANDS = new Set([
 
 export async function runCliWithRuntime(commandArgv, runtime, options = {}) {
   const command = commandArgv[0];
+  const args = commandArgv.slice(1);
   if (!command) {
     throw new Error(
-      "Usage: agent-wallet-cli.mjs <auth claim|auth status|wallet show|wallet balance|x402 pay|transfer|approve|call|sign-tx|send-raw|execute|info|draft|simulate|create|activate|bind> [options]",
+      "Usage: agent-wallet-cli.mjs <auth claim|auth status|wallet show|wallet balance|x402 pay|send|transfer|approve|call|tx submit-network|tx sign|tx send-raw|tx callback-hash|tx callback-finality|request list|info|draft|simulate|create|activate|bind> [options]",
     );
   }
 
@@ -1907,22 +2155,100 @@ export async function runCliWithRuntime(commandArgv, runtime, options = {}) {
     throw new Error("x402 requires subcommand <pay>");
   }
 
-  const args = commandArgv.slice(1);
+  if (command === "request") {
+    const requestSubcommand = commandArgv[1];
+    const requestArgs = commandArgv.slice(2);
+    const context = await loadCommandContext(command, runtime, {
+      loadSdk: options.loadSdk,
+    });
+
+    if (requestSubcommand === "list") {
+      const input = parseRequestListInput(requestArgs, runtime);
+      return {
+        command: resolveCommandId(command, requestSubcommand),
+        result: await runRequestList(context.policyClient, context.wallet, input),
+      };
+    }
+
+    throw new Error("request requires subcommand <list>");
+  }
+
+  if (command === "send") {
+    const parsedSend = parseSendInput(args, runtime);
+    const context = await loadCommandContext(command, runtime, {
+      loadSdk: options.loadSdk,
+    });
+    return {
+      command: resolveCommandId(command),
+      result: await runSend(context.wallet, parsedSend),
+    };
+  }
+
+  if (command === "tx") {
+    const txSubcommand = commandArgv[1];
+    const txArgs = commandArgv.slice(2);
+    const context = await loadCommandContext(command, runtime, {
+      loadSdk: options.loadSdk,
+    });
+
+    if (txSubcommand === "submit-network") {
+      return {
+        command: resolveCommandId(command, txSubcommand),
+        result: await runExecute(context.wallet, txArgs, runtime),
+      };
+    }
+
+    if (txSubcommand === "sign") {
+      return {
+        command: resolveCommandId(command, txSubcommand),
+        result: await runSignTx(context.wallet, txArgs),
+      };
+    }
+
+    if (txSubcommand === "send-raw") {
+      return {
+        command: resolveCommandId(command, txSubcommand),
+        result: await runSendRaw(context.wallet, txArgs, runtime),
+      };
+    }
+
+    if (txSubcommand === "callback-hash") {
+      return {
+        command: resolveCommandId(command, txSubcommand),
+        result: await runTxCallbackHash(context.wallet, txArgs),
+      };
+    }
+
+    if (txSubcommand === "callback-finality") {
+      return {
+        command: resolveCommandId(command, txSubcommand),
+        result: await runTxCallbackFinality(context.wallet, txArgs),
+      };
+    }
+
+    throw new Error(
+      "tx requires subcommand <submit-network|sign|send-raw|callback-hash|callback-finality>",
+    );
+  }
+
   if (!SUPPORTED_COMMANDS.has(command)) {
     throw new Error(`Unknown command: ${command}`);
   }
 
-  const context = await loadCommandContext(command, runtime, {
-    loadSdk: options.loadSdk,
-  });
-
   if (command === "draft") {
+    const context = await loadCommandContext(command, runtime, {
+      loadSdk: options.loadSdk,
+    });
+
     return {
       command: resolveCommandId(command),
       result: await runDraft(context.sdk, args),
     };
   }
 
+  const context = await loadCommandContext(command, runtime, {
+    loadSdk: options.loadSdk,
+  });
   const { wallet } = context;
   const policyClient = context.policyClient;
 
@@ -1958,13 +2284,6 @@ export async function runCliWithRuntime(commandArgv, runtime, options = {}) {
     return {
       command: resolveCommandId(command),
       result: await runSendRaw(wallet, args, runtime),
-    };
-  }
-
-  if (command === "execute") {
-    return {
-      command: resolveCommandId(command),
-      result: await runExecute(wallet, args, runtime),
     };
   }
 

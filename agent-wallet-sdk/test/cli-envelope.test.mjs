@@ -13,11 +13,14 @@ const testDir = path.dirname(fileURLToPath(import.meta.url));
 const sdkRoot = path.resolve(testDir, "..");
 const canonicalCliPath = path.join(sdkRoot, "dist/src/agent-wallet-cli.js");
 
-function runCanonicalCli(args = []) {
+function runCanonicalCli(args = [], extraEnv = {}) {
   return spawnSync(process.execPath, [canonicalCliPath, ...args], {
     cwd: sdkRoot,
     encoding: "utf8",
-    env: process.env,
+    env: {
+      ...process.env,
+      ...extraEnv,
+    },
   });
 }
 
@@ -97,6 +100,17 @@ test("wallet balance validation failures preserve wallet.balance command id", ()
   const envelope = parseSingleJsonLine(result.stderr, "stderr");
   assertCommonEnvelopeFields(envelope, false, "wallet.balance");
   assert.match(envelope.error.message, /wallet balance requires --chain-id/i);
+});
+
+test("send validation failures preserve send command id", () => {
+  const result = runCanonicalCli(["send"], {
+    AGENT_WALLET_CANISTER_ID: "aaaaa-aa",
+  });
+  assert.equal(result.status, CLI_EXIT_CODES.usageValidation);
+
+  const envelope = parseSingleJsonLine(result.stderr, "stderr");
+  assertCommonEnvelopeFields(envelope, false, "send");
+  assert.match(envelope.error.message, /send requires --chain-id, --to, --amount, and --explanation/i);
 });
 
 test("x402 pay validation failures preserve x402.pay command id", () => {

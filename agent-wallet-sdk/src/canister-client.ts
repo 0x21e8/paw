@@ -22,6 +22,7 @@ import type {
   ListPoliciesResult,
   ListPolicyChangeRequestsResult,
   ListPolicyVersionsResult,
+  ListWalletRequestsResult,
   PaginationOptions,
   PollOptions,
   PolicyAction,
@@ -666,6 +667,20 @@ export class AgentWalletCanisterClient {
       request: normalizeWalletRequest(raw.request),
       auditEventsTotal: raw.audit_events_total,
       auditEvents: raw.audit_events,
+    };
+  }
+
+  async listWalletRequests(
+    walletId: string,
+    pagination?: PaginationOptions,
+  ): Promise<ListWalletRequestsResult> {
+    const raw = unwrapResult(
+      await this.actor.list_wallet_requests(walletId, toPagination(pagination)),
+    );
+
+    return {
+      total: raw.total,
+      items: raw.items.map(normalizeWalletRequest),
     };
   }
 

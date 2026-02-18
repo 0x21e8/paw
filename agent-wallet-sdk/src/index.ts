@@ -166,6 +166,10 @@ export class AgentWallet {
     return this.paymentEngine.fetchWithPayment(this.walletInfo.walletId, url, init, opts);
   }
 
+  async send(input: TransferInput): Promise<SubmitRequestResult> {
+    return this.evmActions.transfer(input);
+  }
+
   async transfer(input: TransferInput): Promise<SubmitRequestResult> {
     return this.evmActions.transfer(input);
   }

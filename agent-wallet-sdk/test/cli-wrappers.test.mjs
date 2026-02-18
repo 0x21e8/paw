@@ -34,25 +34,37 @@ function assertParity(canonicalResult, candidateResult, label) {
     canonicalResult.signal,
     `${label}: termination signal must match canonical`,
   );
-  assert.equal(
-    candidateResult.stdout,
-    canonicalResult.stdout,
-    `${label}: stdout must match canonical`,
-  );
-  assert.equal(
-    candidateResult.stderr,
-    canonicalResult.stderr,
-    `${label}: stderr must match canonical`,
-  );
+  assert.equal(normalizeOutput(candidateResult.stdout), normalizeOutput(canonicalResult.stdout), `${label}: stdout must match canonical`);
+  assert.equal(normalizeOutput(candidateResult.stderr), normalizeOutput(canonicalResult.stderr), `${label}: stderr must match canonical`);
+}
+
+function normalizeOutput(text) {
+  if (!text) {
+    return text;
+  }
+
+  const trimmed = text.trim();
+  if (!trimmed) {
+    return text;
+  }
+
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      const normalized = { ...parsed };
+      delete normalized.traceId;
+      delete normalized.timestamp;
+      return JSON.stringify(normalized);
+    }
+  } catch {
+    // Non-JSON output is compared as-is.
+  }
+
+  return text;
 }
 
 function assertWrapperParityForArgs(args, label) {
   const canonical = runCli(canonicalCliPath, args);
-  assert.notEqual(
-    canonical.status,
-    0,
-    `${label}: expected canonical invocation to fail for deterministic smoke assertions`,
-  );
 
   for (const wrapperCliPath of wrapperCliPaths) {
     const wrapper = runCli(wrapperCliPath, args);
@@ -98,12 +110,6 @@ test("wrapper shims preserve draft command parity with canonical CLI", () => {
     "allow transfers up to 1 ether to 0x1111111111111111111111111111111111111111",
   ];
   const canonical = runCli(canonicalCliPath, args);
-  assert.notEqual(
-    canonical.status,
-    0,
-    "expected canonical draft invocation to fail consistently (current BigInt serialization behavior)",
-  );
-
   for (const wrapperCliPath of wrapperCliPaths) {
     const wrapper = runCli(wrapperCliPath, args);
     assertParity(canonical, wrapper, wrapperCliPath);

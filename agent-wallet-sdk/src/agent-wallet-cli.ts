@@ -4,6 +4,7 @@
 import * as util from "node:util";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { randomUUID } from "node:crypto";
 
 function parseArgs(input) {
   if (typeof util.parseArgs === "function") {
@@ -241,28 +242,167 @@ function parseEnvelopeOptions(values) {
   };
 }
 
-function printJson(value) {
-  process.stdout.write(`${JSON.stringify(value)}\n`);
+const CLI_SCHEMA_VERSION = "aw-cli.v1";
+
+function stringifyJson(value) {
+  return JSON.stringify(value, (_key, candidate) => {
+    if (typeof candidate === "bigint") {
+      return candidate.toString();
+    }
+    return candidate;
+  });
 }
 
-function errorToJson(error) {
-  const out = {
-    error: error instanceof Error ? error.message : String(error),
+function writeStdoutJson(value) {
+  process.stdout.write(`${stringifyJson(value)}\n`);
+}
+
+function writeStderrJson(value) {
+  process.stderr.write(`${stringifyJson(value)}\n`);
+}
+
+function resolveCommandId(rawCommand) {
+  if (!rawCommand) {
+    return "unknown";
+  }
+
+  const commandMap = {
+    fetch: "x402.pay",
+    transfer: "send.transfer",
+    approve: "send.approve",
+    call: "send.call",
+    "sign-tx": "tx.sign",
+    "send-raw": "tx.send-raw",
+    execute: "tx.submit-network",
+    info: "wallet.show",
+    draft: "policy.draft",
+    create: "policy.create",
+    simulate: "policy.simulate",
+    activate: "policy.activate",
+    bind: "policy.bind",
   };
 
-  if (error && typeof error === "object") {
-    if ("decision" in error) {
-      out.policyDecision = error.decision;
+  return commandMap[rawCommand] ?? rawCommand;
+}
+
+function valueFromShape(source, key) {
+  if (!source || typeof source !== "object") {
+    return undefined;
+  }
+
+  if (typeof source[key] === "string") {
+    return source[key];
+  }
+
+  return undefined;
+}
+
+function extractReasonCode(source) {
+  const direct = valueFromShape(source, "reasonCode");
+  if (direct) {
+    return direct;
+  }
+
+  if (source && typeof source === "object") {
+    if (source.policyExplain && typeof source.policyExplain === "object") {
+      const fromPolicyExplain = valueFromShape(source.policyExplain, "reasonCode");
+      if (fromPolicyExplain) {
+        return fromPolicyExplain;
+      }
     }
-    if ("explain" in error) {
-      out.explain = error.explain;
-    }
-    if ("requestId" in error) {
-      out.requestId = error.requestId;
+    if (source.explain && typeof source.explain === "object") {
+      const fromExplain = valueFromShape(source.explain, "reasonCode");
+      if (fromExplain) {
+        return fromExplain;
+      }
     }
   }
 
-  return out;
+  return undefined;
+}
+
+function extractPolicyDecision(source) {
+  const direct = valueFromShape(source, "policyDecision");
+  if (direct) {
+    return direct;
+  }
+
+  return valueFromShape(source, "decision");
+}
+
+function extractEnvelopeMetadata(source) {
+  return {
+    requestId: valueFromShape(source, "requestId"),
+    status: valueFromShape(source, "status"),
+    reasonCode: extractReasonCode(source),
+    policyDecision: extractPolicyDecision(source),
+  };
+}
+
+function classifyErrorCategory(error, reasonCode) {
+  if (reasonCode && reasonCode.toLowerCase().includes("policy")) {
+    return "policy";
+  }
+
+  const message = error instanceof Error ? error.message : String(error);
+  if (message.startsWith("Unknown command") || message.startsWith("Usage:")) {
+    return "usage";
+  }
+  if (
+    message.includes("Missing required") ||
+    message.includes("requires --") ||
+    message.includes("Unknown option --") ||
+    message.includes("Invalid --")
+  ) {
+    return "validation";
+  }
+  if (message.includes("RPC") || message.includes("network")) {
+    return "transport";
+  }
+  return "internal";
+}
+
+function inferRetryable(error) {
+  const message = error instanceof Error ? error.message : String(error);
+  return /timeout|temporar|transient|network|RPC HTTP 5/i.test(message);
+}
+
+function buildSuccessEnvelope(command, traceId, result) {
+  const metadata = extractEnvelopeMetadata(result);
+  return {
+    schemaVersion: CLI_SCHEMA_VERSION,
+    ok: true,
+    command,
+    traceId,
+    timestamp: new Date().toISOString(),
+    ...(metadata.requestId ? { requestId: metadata.requestId } : {}),
+    ...(metadata.status ? { status: metadata.status } : {}),
+    ...(metadata.reasonCode ? { reasonCode: metadata.reasonCode } : {}),
+    ...(metadata.policyDecision ? { policyDecision: metadata.policyDecision } : {}),
+    result: result ?? {},
+  };
+}
+
+function buildErrorEnvelope(command, traceId, error) {
+  const metadata = extractEnvelopeMetadata(error);
+  const reasonCode = metadata.reasonCode;
+
+  return {
+    schemaVersion: CLI_SCHEMA_VERSION,
+    ok: false,
+    command,
+    traceId,
+    timestamp: new Date().toISOString(),
+    ...(metadata.requestId ? { requestId: metadata.requestId } : {}),
+    ...(metadata.status ? { status: metadata.status } : {}),
+    ...(reasonCode ? { reasonCode } : {}),
+    ...(metadata.policyDecision ? { policyDecision: metadata.policyDecision } : {}),
+    error: {
+      category: classifyErrorCategory(error, reasonCode),
+      message: error instanceof Error ? error.message : String(error),
+      retryable: inferRetryable(error),
+    },
+  };
 }
 
 async function runFetch(wallet, argv) {
@@ -301,11 +441,11 @@ async function runFetch(wallet, argv) {
     },
   );
 
-  printJson({
+  return {
     status: response.status,
     headers: Object.fromEntries(response.headers.entries()),
     body: await response.text(),
-  });
+  };
 }
 
 async function runTransfer(wallet, argv) {
@@ -336,7 +476,7 @@ async function runTransfer(wallet, argv) {
     walletId: values["wallet-id"],
   });
 
-  printJson(result);
+  return result;
 }
 
 async function runApprove(wallet, argv) {
@@ -369,7 +509,7 @@ async function runApprove(wallet, argv) {
     walletId: values["wallet-id"],
   });
 
-  printJson(result);
+  return result;
 }
 
 async function runContractCall(wallet, argv) {
@@ -400,7 +540,7 @@ async function runContractCall(wallet, argv) {
     walletId: values["wallet-id"],
   });
 
-  printJson(result);
+  return result;
 }
 
 async function runSignTx(wallet, argv) {
@@ -424,7 +564,7 @@ async function runSignTx(wallet, argv) {
     requestId: values["request-id"],
     ...envelopeOptions,
   });
-  printJson(result);
+  return result;
 }
 
 async function runSendRaw(_wallet, argv) {
@@ -450,9 +590,9 @@ async function runSendRaw(_wallet, argv) {
     throw new Error(`RPC returned non-string tx hash: ${typeof txHash}`);
   }
 
-  printJson({
+  return {
     txHash,
-  });
+  };
 }
 
 async function runExecute(wallet, argv) {
@@ -502,12 +642,12 @@ async function runExecute(wallet, argv) {
       : {},
   );
 
-  printJson(result);
+  return result;
 }
 
 async function runInfo(wallet) {
   const info = await wallet.getWalletInfo();
-  printJson(info);
+  return info;
 }
 
 async function runDraft(sdk, argv) {
@@ -526,7 +666,7 @@ async function runDraft(sdk, argv) {
     throw new Error("SDK does not expose draftPolicyFromNaturalLanguage");
   }
 
-  printJson(sdk.draftPolicyFromNaturalLanguage(values.text));
+  return sdk.draftPolicyFromNaturalLanguage(values.text);
 }
 
 async function runCreatePolicy(policyClient, argv) {
@@ -550,7 +690,7 @@ async function runCreatePolicy(policyClient, argv) {
     spec,
   });
 
-  printJson(result);
+  return result;
 }
 
 async function runSimulatePolicy(policyClient, argv) {
@@ -576,7 +716,7 @@ async function runSimulatePolicy(policyClient, argv) {
     intent,
   });
 
-  printJson(result);
+  return result;
 }
 
 async function runActivatePolicy(policyClient, argv) {
@@ -592,7 +732,7 @@ async function runActivatePolicy(policyClient, argv) {
   }
 
   const result = await policyClient.activatePolicy(values["policy-id"]);
-  printJson(result);
+  return result;
 }
 
 async function runBindPolicy(policyClient, argv) {
@@ -614,7 +754,7 @@ async function runBindPolicy(policyClient, argv) {
     policyIds,
   });
 
-  printJson(result);
+  return result;
 }
 
 export async function runCli(argv = process.argv.slice(2)) {
@@ -630,82 +770,112 @@ export async function runCli(argv = process.argv.slice(2)) {
   const context = await loadCommandContext(command);
 
   if (command === "draft") {
-    await runDraft(context.sdk, commandArgs);
-    return;
+    return {
+      command: resolveCommandId(command),
+      result: await runDraft(context.sdk, commandArgs),
+    };
   }
 
   const { wallet } = context;
   const policyClient = context.policyClient;
 
   if (command === "fetch") {
-    await runFetch(wallet, commandArgs);
-    return;
+    return {
+      command: resolveCommandId(command),
+      result: await runFetch(wallet, commandArgs),
+    };
   }
 
   if (command === "transfer") {
-    await runTransfer(wallet, commandArgs);
-    return;
+    return {
+      command: resolveCommandId(command),
+      result: await runTransfer(wallet, commandArgs),
+    };
   }
 
   if (command === "approve") {
-    await runApprove(wallet, commandArgs);
-    return;
+    return {
+      command: resolveCommandId(command),
+      result: await runApprove(wallet, commandArgs),
+    };
   }
 
   if (command === "call") {
-    await runContractCall(wallet, commandArgs);
-    return;
+    return {
+      command: resolveCommandId(command),
+      result: await runContractCall(wallet, commandArgs),
+    };
   }
 
   if (command === "sign-tx") {
-    await runSignTx(wallet, commandArgs);
-    return;
+    return {
+      command: resolveCommandId(command),
+      result: await runSignTx(wallet, commandArgs),
+    };
   }
 
   if (command === "send-raw") {
-    await runSendRaw(wallet, commandArgs);
-    return;
+    return {
+      command: resolveCommandId(command),
+      result: await runSendRaw(wallet, commandArgs),
+    };
   }
 
   if (command === "execute") {
-    await runExecute(wallet, commandArgs);
-    return;
+    return {
+      command: resolveCommandId(command),
+      result: await runExecute(wallet, commandArgs),
+    };
   }
 
   if (command === "info") {
-    await runInfo(wallet);
-    return;
+    return {
+      command: resolveCommandId(command),
+      result: await runInfo(wallet),
+    };
   }
 
   if (command === "create") {
-    await runCreatePolicy(policyClient, commandArgs);
-    return;
+    return {
+      command: resolveCommandId(command),
+      result: await runCreatePolicy(policyClient, commandArgs),
+    };
   }
 
   if (command === "simulate") {
-    await runSimulatePolicy(policyClient, commandArgs);
-    return;
+    return {
+      command: resolveCommandId(command),
+      result: await runSimulatePolicy(policyClient, commandArgs),
+    };
   }
 
   if (command === "activate") {
-    await runActivatePolicy(policyClient, commandArgs);
-    return;
+    return {
+      command: resolveCommandId(command),
+      result: await runActivatePolicy(policyClient, commandArgs),
+    };
   }
 
   if (command === "bind") {
-    await runBindPolicy(policyClient, commandArgs);
-    return;
+    return {
+      command: resolveCommandId(command),
+      result: await runBindPolicy(policyClient, commandArgs),
+    };
   }
 
   throw new Error(`Unknown command: ${command}`);
 }
 
 export async function main(argv = process.argv.slice(2)) {
+  const traceId = `trc_${randomUUID()}`;
+  const command = resolveCommandId(argv[0]);
+
   try {
-    await runCli(argv);
+    const response = await runCli(argv);
+    writeStdoutJson(buildSuccessEnvelope(response.command, traceId, response.result));
     return 0;
   } catch (error) {
-    printJson(errorToJson(error));
+    writeStderrJson(buildErrorEnvelope(command, traceId, error));
     return 1;
   }
 }

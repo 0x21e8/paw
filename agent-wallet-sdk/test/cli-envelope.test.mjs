@@ -99,6 +99,15 @@ test("wallet balance validation failures preserve wallet.balance command id", ()
   assert.match(envelope.error.message, /wallet balance requires --chain-id/i);
 });
 
+test("x402 pay validation failures preserve x402.pay command id", () => {
+  const result = runCanonicalCli(["x402", "pay"]);
+  assert.equal(result.status, CLI_EXIT_CODES.usageValidation);
+
+  const envelope = parseSingleJsonLine(result.stderr, "stderr");
+  assertCommonEnvelopeFields(envelope, false, "x402.pay");
+  assert.match(envelope.error.message, /x402 pay requires <url>/i);
+});
+
 test("reason code mapping to exit codes is deterministic", () => {
   const cases = [
     ["policy_default_deny", CLI_EXIT_CODES.policyDenied],

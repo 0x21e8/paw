@@ -591,8 +591,14 @@ function resolveCommandId(rawCommand, rawSubcommand) {
     return "wallet";
   }
 
+  if (rawCommand === "x402") {
+    if (rawSubcommand === "pay") {
+      return "x402.pay";
+    }
+    return "x402";
+  }
+
   const commandMap = {
-    fetch: "x402.pay",
     transfer: "send.transfer",
     approve: "send.approve",
     call: "send.call",
@@ -680,6 +686,8 @@ function classifyErrorCategory(error, reasonCode) {
   if (
     message.includes("Missing required") ||
     message.includes("requires --") ||
+    message.includes("requires <") ||
+    message.includes("requires subcommand") ||
     message.includes("Unknown option --") ||
     message.includes("Unknown global option --") ||
     message.includes("Invalid --")
@@ -927,41 +935,174 @@ function buildErrorEnvelope(command, traceId, error) {
   };
 }
 
-async function runFetch(wallet, argv, runtime) {
-  const { values } = parseArgs({
-    args: argv,
+const X402_SHORT_OPTION_ALIASES = Object.freeze({
+  "-X": "--method",
+  "-d": "--data",
+  "-q": "--query",
+  "-h": "--headers-json",
+});
+
+function expandX402PayArgv(argv) {
+  const expanded = [];
+
+  for (const token of argv) {
+    if (token === "--") {
+      expanded.push(token);
+      continue;
+    }
+
+    if (X402_SHORT_OPTION_ALIASES[token]) {
+      expanded.push(X402_SHORT_OPTION_ALIASES[token]);
+      continue;
+    }
+
+    let consumed = false;
+    for (const [shortFlag, longFlag] of Object.entries(X402_SHORT_OPTION_ALIASES)) {
+      if (token.startsWith(shortFlag) && token.length > shortFlag.length) {
+        expanded.push(longFlag, token.slice(shortFlag.length));
+        consumed = true;
+        break;
+      }
+    }
+
+    if (!consumed) {
+      expanded.push(token);
+    }
+  }
+
+  return expanded;
+}
+
+function parseHeaderJson(value) {
+  if (!value) {
+    return undefined;
+  }
+
+  let decoded;
+  try {
+    decoded = JSON.parse(value);
+  } catch (error) {
+    throw new Error(`Invalid --headers JSON: ${error.message}`);
+  }
+
+  if (!decoded || typeof decoded !== "object" || Array.isArray(decoded)) {
+    throw new Error("Invalid --headers JSON: expected an object");
+  }
+
+  const headers = {};
+  for (const [key, headerValue] of Object.entries(decoded)) {
+    if (headerValue === undefined || headerValue === null) {
+      continue;
+    }
+    headers[String(key)] = String(headerValue);
+  }
+
+  return headers;
+}
+
+function applyQueryParams(baseUrl, queryInput) {
+  if (!queryInput) {
+    return baseUrl;
+  }
+
+  const url = new URL(baseUrl);
+  const trimmed = String(queryInput).trim();
+  if (!trimmed) {
+    return url.toString();
+  }
+
+  if (trimmed.startsWith("{")) {
+    let decoded;
+    try {
+      decoded = JSON.parse(trimmed);
+    } catch (error) {
+      throw new Error(`Invalid --query JSON: ${error.message}`);
+    }
+
+    if (!decoded || typeof decoded !== "object" || Array.isArray(decoded)) {
+      throw new Error("Invalid --query JSON: expected an object");
+    }
+
+    for (const [key, value] of Object.entries(decoded)) {
+      if (Array.isArray(value)) {
+        for (const item of value) {
+          url.searchParams.append(String(key), String(item));
+        }
+      } else if (value !== undefined && value !== null) {
+        url.searchParams.set(String(key), String(value));
+      }
+    }
+
+    return url.toString();
+  }
+
+  const queryString = trimmed.startsWith("?") ? trimmed.slice(1) : trimmed;
+  const params = new URLSearchParams(queryString);
+  for (const [key, value] of params.entries()) {
+    url.searchParams.append(key, value);
+  }
+
+  return url.toString();
+}
+
+function parseX402PayInput(argv, runtime) {
+  const expandedArgv = expandX402PayArgv(argv);
+  const { values, positionals } = parseArgs({
+    args: expandedArgv,
+    allowPositionals: true,
     options: {
-      url: { type: "string" },
       method: { type: "string" },
-      body: { type: "string" },
+      data: { type: "string" },
+      query: { type: "string" },
+      "headers-json": { type: "string" },
       header: { type: "string", multiple: true },
       explanation: { type: "string" },
       "dedup-key": { type: "string" },
+      "max-amount": { type: "string" },
+      "wait-for-approval": { type: "boolean" },
       "approval-timeout-ms": { type: "string" },
-      "facilitator-url": { type: "string" },
     },
   });
+  const url = positionals[0];
 
-  if (!values.url) {
-    throw new Error("Missing required --url");
+  if (!url) {
+    throw new Error("x402 pay requires <url>");
   }
 
-  const response = await wallet.fetchWithPayment(
-    values.url,
-    {
+  const dedupKey = values["dedup-key"] ?? runtime.dedupKey;
+  if (!dedupKey) {
+    throw new Error("x402 pay requires --dedup-key");
+  }
+
+  const headers = {
+    ...(parseHeaderJson(values["headers-json"]) ?? {}),
+    ...(parseHeaders(values.header) ?? {}),
+  };
+  return {
+    url: applyQueryParams(url, values.query),
+    init: {
       method: values.method,
-      body: values.body,
-      headers: parseHeaders(values.header),
+      body: values.data,
+      headers: Object.keys(headers).length > 0 ? headers : undefined,
     },
-    {
+    paymentOptions: {
       explanation: values.explanation,
-      dedupKey: values["dedup-key"] ?? runtime.dedupKey,
+      dedupKey,
+      ...(values["max-amount"] !== undefined ? { maxAmount: values["max-amount"] } : {}),
+      ...(values["wait-for-approval"] ? { waitForApproval: true } : {}),
       approvalTimeoutMs: parseOptionalPositiveInteger(
         values["approval-timeout-ms"],
         "--approval-timeout-ms",
       ) ?? runtime.timeoutMs,
-      facilitatorUrl: values["facilitator-url"],
     },
+  };
+}
+
+async function runX402Pay(wallet, input) {
+  const response = await wallet.fetchWithPayment(
+    input.url,
+    input.init,
+    input.paymentOptions,
   );
 
   return {
@@ -1636,7 +1777,7 @@ export async function runCli(argv = process.argv.slice(2)) {
 const SUPPORTED_COMMANDS = new Set([
   "auth",
   "wallet",
-  "fetch",
+  "x402",
   "transfer",
   "approve",
   "call",
@@ -1655,7 +1796,7 @@ export async function runCliWithRuntime(commandArgv, runtime, options = {}) {
   const command = commandArgv[0];
   if (!command) {
     throw new Error(
-      "Usage: agent-wallet-cli.mjs <auth claim|auth status|wallet show|wallet balance|fetch|transfer|approve|call|sign-tx|send-raw|execute|info|draft|simulate|create|activate|bind> [options]",
+      "Usage: agent-wallet-cli.mjs <auth claim|auth status|wallet show|wallet balance|x402 pay|transfer|approve|call|sign-tx|send-raw|execute|info|draft|simulate|create|activate|bind> [options]",
     );
   }
 
@@ -1715,6 +1856,26 @@ export async function runCliWithRuntime(commandArgv, runtime, options = {}) {
     throw new Error("wallet requires subcommand <show|balance>");
   }
 
+  if (command === "x402") {
+    const subcommand = commandArgv[1];
+    const x402Args = commandArgv.slice(2);
+
+    if (subcommand === "pay") {
+      const input = parseX402PayInput(x402Args, runtime);
+      const context = await loadCommandContext(command, runtime, {
+        loadSdk: options.loadSdk,
+      });
+      const { wallet } = context;
+
+      return {
+        command: resolveCommandId(command, subcommand),
+        result: await runX402Pay(wallet, input),
+      };
+    }
+
+    throw new Error("x402 requires subcommand <pay>");
+  }
+
   const args = commandArgv.slice(1);
   if (!SUPPORTED_COMMANDS.has(command)) {
     throw new Error(`Unknown command: ${command}`);
@@ -1733,13 +1894,6 @@ export async function runCliWithRuntime(commandArgv, runtime, options = {}) {
 
   const { wallet } = context;
   const policyClient = context.policyClient;
-
-  if (command === "fetch") {
-    return {
-      command: resolveCommandId(command),
-      result: await runFetch(wallet, args, runtime),
-    };
-  }
 
   if (command === "transfer") {
     return {

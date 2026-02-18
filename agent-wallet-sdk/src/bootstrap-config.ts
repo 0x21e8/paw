@@ -147,8 +147,6 @@ export function resolveBootstrapConfig(
   const inviteCanisterId = normalizeText(parsedInvite?.canisterId);
   const persistedCanisterId = normalizeText(persisted?.canisterId);
   ensureEqual("canister id", envCanisterId, inviteCanisterId);
-  ensureEqual("canister id", envCanisterId, persistedCanisterId);
-  ensureEqual("canister id", inviteCanisterId, persistedCanisterId);
 
   const canisterId = envCanisterId ?? inviteCanisterId ?? persistedCanisterId;
   if (!canisterId) {

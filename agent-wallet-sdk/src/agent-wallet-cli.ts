@@ -6,6 +6,7 @@ import path from "node:path";
 import { realpathSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { randomUUID } from "node:crypto";
+import { defaultBootstrapConfigPath, readBootstrapConfig } from "./bootstrap-config.js";
 
 function parseArgs(input) {
   if (typeof util.parseArgs === "function") {
@@ -103,15 +104,294 @@ async function loadSdk() {
   );
 }
 
-function buildWalletConfig() {
+const GLOBAL_FLAG_KEYS = Object.freeze({
+  "timeout-ms": "timeoutMs",
+  "poll-interval-ms": "pollIntervalMs",
+  "dedup-key": "dedupKey",
+  "trace-id": "traceId",
+  profile: "profile",
+  "canister-id": "canisterId",
+  host: "host",
+  "identity-path": "identityPath",
+  "rpc-url": "rpcUrl",
+});
+
+const BUILTIN_PROFILES = Object.freeze({
+  ic: Object.freeze({
+    host: "https://icp-api.io",
+  }),
+  local: Object.freeze({
+    host: "http://127.0.0.1:4943",
+  }),
+});
+
+const GLOBAL_DEFAULTS = Object.freeze({
+  profile: "ic",
+  host: "https://icp-api.io",
+  identityPath: "./agent-identity.json",
+  timeoutMs: 300_000,
+  pollIntervalMs: 2_000,
+});
+
+function coalesceLayerValue(...candidates) {
+  for (const candidate of candidates) {
+    if (candidate === undefined || candidate === null) {
+      continue;
+    }
+
+    if (typeof candidate === "string") {
+      const trimmed = candidate.trim();
+      if (!trimmed) {
+        continue;
+      }
+      return trimmed;
+    }
+
+    return candidate;
+  }
+
+  return undefined;
+}
+
+function parsePositiveInteger(value, flagName) {
+  const parsed = typeof value === "number" ? value : Number.parseInt(String(value), 10);
+  if (!Number.isInteger(parsed) || parsed <= 0) {
+    throw new Error(`Invalid ${flagName}: expected a positive integer`);
+  }
+
+  return parsed;
+}
+
+function parseOptionalPositiveInteger(value, flagName) {
+  if (value === undefined || value === null) {
+    return undefined;
+  }
+
+  return parsePositiveInteger(value, flagName);
+}
+
+function parseLongOptionToken(token) {
+  const optionToken = token.slice(2);
+  const equalIndex = optionToken.indexOf("=");
+  if (equalIndex >= 0) {
+    return {
+      name: optionToken.slice(0, equalIndex),
+      value: optionToken.slice(equalIndex + 1),
+      consumedInline: true,
+    };
+  }
+
   return {
-    canisterId: process.env.AGENT_WALLET_CANISTER_ID,
-    host: process.env.ICP_HOST ?? "https://icp-api.io",
-    identityPath: process.env.AGENT_WALLET_IDENTITY_PATH ?? "./agent-identity.json",
+    name: optionToken,
+    value: undefined,
+    consumedInline: false,
+  };
+}
+
+export function parseGlobalCliFlags(argv = []) {
+  const globalFlags = {};
+  let cursor = 0;
+
+  while (cursor < argv.length) {
+    const token = argv[cursor];
+    if (!token.startsWith("-") || token === "--") {
+      break;
+    }
+    if (!token.startsWith("--")) {
+      break;
+    }
+
+    const parsedToken = parseLongOptionToken(token);
+    const runtimeKey = GLOBAL_FLAG_KEYS[parsedToken.name];
+    if (!runtimeKey) {
+      throw new Error(`Unknown global option --${parsedToken.name}`);
+    }
+
+    let optionValue = parsedToken.value;
+    if (!parsedToken.consumedInline) {
+      if (cursor + 1 >= argv.length) {
+        throw new Error(`Option --${parsedToken.name} requires a value`);
+      }
+      optionValue = argv[cursor + 1];
+      cursor += 1;
+    }
+
+    globalFlags[runtimeKey] = optionValue;
+    cursor += 1;
+  }
+
+  return {
+    globalFlags,
+    commandArgv: argv.slice(cursor),
+  };
+}
+
+async function readProfileStore(profilePath) {
+  try {
+    const fs = await import("node:fs/promises");
+    const raw = await fs.readFile(profilePath, "utf8");
+    const decoded = JSON.parse(raw);
+    if (!decoded || typeof decoded !== "object") {
+      throw new Error("Profile file must be a JSON object");
+    }
+
+    const root = decoded.profiles && typeof decoded.profiles === "object"
+      ? decoded.profiles
+      : decoded;
+    if (!root || typeof root !== "object") {
+      throw new Error("Profile file must define profile objects");
+    }
+
+    return root;
+  } catch (error) {
+    if (error && typeof error === "object" && error.code === "ENOENT") {
+      return {};
+    }
+
+    if (error instanceof Error) {
+      throw new Error(`Invalid profile file: ${error.message}`);
+    }
+
+    throw new Error("Invalid profile file");
+  }
+}
+
+function resolveProfileConfig(profileName, profileStore) {
+  const builtInProfile = BUILTIN_PROFILES[profileName];
+  const fileProfile = profileStore?.[profileName];
+  if (fileProfile !== undefined && (typeof fileProfile !== "object" || fileProfile === null)) {
+    throw new Error(`Invalid profile '${profileName}': expected an object`);
+  }
+  if (!builtInProfile && !fileProfile) {
+    throw new Error(`Unknown profile '${profileName}'`);
+  }
+
+  return {
+    ...(builtInProfile ?? {}),
+    ...(fileProfile ?? {}),
+  };
+}
+
+export function resolveGlobalRuntimeConfig(input = {}) {
+  const globalFlags = input.globalFlags ?? {};
+  const env = input.env ?? {};
+  const profileConfig = input.profileConfig ?? {};
+  const sidecarConfig = input.sidecarConfig ?? {};
+
+  const profile = coalesceLayerValue(
+    globalFlags.profile,
+    env.AGENT_WALLET_PROFILE,
+    profileConfig.profile,
+    GLOBAL_DEFAULTS.profile,
+  );
+  const identityPath = coalesceLayerValue(
+    globalFlags.identityPath,
+    env.AGENT_WALLET_IDENTITY_PATH,
+    profileConfig.identityPath,
+    GLOBAL_DEFAULTS.identityPath,
+  );
+  const canisterId = coalesceLayerValue(
+    globalFlags.canisterId,
+    env.AGENT_WALLET_CANISTER_ID,
+    profileConfig.canisterId,
+    sidecarConfig?.canisterId,
+  );
+  const host = coalesceLayerValue(
+    globalFlags.host,
+    env.ICP_HOST,
+    env.AGENT_WALLET_HOST,
+    profileConfig.host,
+    sidecarConfig?.host,
+    GLOBAL_DEFAULTS.host,
+  );
+  const rpcUrl = coalesceLayerValue(
+    globalFlags.rpcUrl,
+    env.AGENT_WALLET_RPC_URL,
+    env.EVM_RPC_URL,
+    profileConfig.rpcUrl,
+  );
+  const dedupKey = coalesceLayerValue(
+    globalFlags.dedupKey,
+    env.AGENT_WALLET_DEDUP_KEY,
+    profileConfig.dedupKey,
+  );
+  const traceId = coalesceLayerValue(
+    globalFlags.traceId,
+    env.AGENT_WALLET_TRACE_ID,
+    profileConfig.traceId,
+  );
+
+  const timeoutRaw = coalesceLayerValue(
+    globalFlags.timeoutMs,
+    env.AGENT_WALLET_TIMEOUT_MS,
+    profileConfig.timeoutMs,
+    GLOBAL_DEFAULTS.timeoutMs,
+  );
+  const pollIntervalRaw = coalesceLayerValue(
+    globalFlags.pollIntervalMs,
+    env.AGENT_WALLET_POLL_INTERVAL_MS,
+    profileConfig.pollIntervalMs,
+    GLOBAL_DEFAULTS.pollIntervalMs,
+  );
+
+  return {
+    profile,
+    canisterId,
+    host,
+    identityPath,
+    rpcUrl,
+    dedupKey,
+    traceId,
+    timeoutMs: parsePositiveInteger(timeoutRaw, "--timeout-ms"),
+    pollIntervalMs: parsePositiveInteger(pollIntervalRaw, "--poll-interval-ms"),
+  };
+}
+
+export async function resolveCliRuntime(argv = process.argv.slice(2), options = {}) {
+  const env = options.env ?? process.env;
+  const parsed = options.parsedGlobalFlags ?? parseGlobalCliFlags(argv);
+
+  const selectedProfile = coalesceLayerValue(
+    parsed.globalFlags.profile,
+    env.AGENT_WALLET_PROFILE,
+    GLOBAL_DEFAULTS.profile,
+  );
+  const profileStore = options.profileStore ?? await readProfileStore(
+    coalesceLayerValue(env.AGENT_WALLET_PROFILE_PATH, "./agent-wallet.profiles.json"),
+  );
+  const profileConfig = options.profileConfig ?? resolveProfileConfig(selectedProfile, profileStore);
+  const preliminaryIdentityPath = coalesceLayerValue(
+    parsed.globalFlags.identityPath,
+    env.AGENT_WALLET_IDENTITY_PATH,
+    profileConfig.identityPath,
+    GLOBAL_DEFAULTS.identityPath,
+  );
+  const sidecarConfig = options.sidecarConfig !== undefined
+    ? options.sidecarConfig
+    : await readBootstrapConfig(defaultBootstrapConfigPath(preliminaryIdentityPath));
+
+  return {
+    commandArgv: parsed.commandArgv,
+    runtime: resolveGlobalRuntimeConfig({
+      globalFlags: parsed.globalFlags,
+      env,
+      profileConfig,
+      sidecarConfig,
+    }),
+  };
+}
+
+function buildWalletConfig(runtime) {
+  return {
+    canisterId: runtime.canisterId,
+    host: runtime.host,
+    identityPath: runtime.identityPath,
     inviteUrl: process.env.AGENT_WALLET_INVITE_URL,
     inviteId: process.env.AGENT_WALLET_INVITE_ID,
     inviteSecret: process.env.AGENT_WALLET_INVITE_SECRET,
     defaultFacilitatorUrl: process.env.X402_FACILITATOR_URL,
+    approvalPollIntervalMs: runtime.pollIntervalMs,
+    defaultApprovalTimeoutMs: runtime.timeoutMs,
   };
 }
 
@@ -137,14 +417,14 @@ function parseHeaders(input) {
   return headers;
 }
 
-async function loadCommandContext(command) {
+async function loadCommandContext(command, runtime) {
   const sdk = await loadSdk();
 
   if (command === "draft") {
     return { sdk };
   }
 
-  const wallet = await sdk.AgentWallet.create(buildWalletConfig());
+  const wallet = await sdk.AgentWallet.create(buildWalletConfig(runtime));
   return {
     sdk,
     wallet,
@@ -368,6 +648,7 @@ function classifyErrorCategory(error, reasonCode) {
     message.includes("Missing required") ||
     message.includes("requires --") ||
     message.includes("Unknown option --") ||
+    message.includes("Unknown global option --") ||
     message.includes("Invalid --")
   ) {
     return "validation";
@@ -480,6 +761,7 @@ function isConfigBootstrapMessage(message) {
   return (
     message.includes("Missing canister id") ||
     message.includes("Bootstrap ") ||
+    message.includes("profile") ||
     message.includes("Invalid invite credentials") ||
     message.includes("Unsupported bootstrap config version") ||
     message.includes("Invalid bootstrap config file")
@@ -607,7 +889,7 @@ function buildErrorEnvelope(command, traceId, error) {
   };
 }
 
-async function runFetch(wallet, argv) {
+async function runFetch(wallet, argv, runtime) {
   const { values } = parseArgs({
     args: argv,
     options: {
@@ -635,10 +917,11 @@ async function runFetch(wallet, argv) {
     },
     {
       explanation: values.explanation,
-      dedupKey: values["dedup-key"],
-      approvalTimeoutMs: values["approval-timeout-ms"]
-        ? Number(values["approval-timeout-ms"])
-        : undefined,
+      dedupKey: values["dedup-key"] ?? runtime.dedupKey,
+      approvalTimeoutMs: parseOptionalPositiveInteger(
+        values["approval-timeout-ms"],
+        "--approval-timeout-ms",
+      ) ?? runtime.timeoutMs,
       facilitatorUrl: values["facilitator-url"],
     },
   );
@@ -650,7 +933,7 @@ async function runFetch(wallet, argv) {
   };
 }
 
-async function runTransfer(wallet, argv) {
+async function runTransfer(wallet, argv, runtime) {
   const { values } = parseArgs({
     args: argv,
     options: {
@@ -674,14 +957,14 @@ async function runTransfer(wallet, argv) {
     to: values.to,
     amount: values.amount,
     explanation: values.explanation,
-    dedupKey: values["dedup-key"],
+    dedupKey: values["dedup-key"] ?? runtime.dedupKey,
     walletId: values["wallet-id"],
   });
 
   return result;
 }
 
-async function runApprove(wallet, argv) {
+async function runApprove(wallet, argv, runtime) {
   const { values } = parseArgs({
     args: argv,
     options: {
@@ -707,14 +990,14 @@ async function runApprove(wallet, argv) {
     spender: values.spender,
     amount: values.amount,
     explanation: values.explanation,
-    dedupKey: values["dedup-key"],
+    dedupKey: values["dedup-key"] ?? runtime.dedupKey,
     walletId: values["wallet-id"],
   });
 
   return result;
 }
 
-async function runContractCall(wallet, argv) {
+async function runContractCall(wallet, argv, runtime) {
   const { values } = parseArgs({
     args: argv,
     options: {
@@ -738,7 +1021,7 @@ async function runContractCall(wallet, argv) {
     calldata: values.calldata,
     value: values.value,
     explanation: values.explanation,
-    dedupKey: values["dedup-key"],
+    dedupKey: values["dedup-key"] ?? runtime.dedupKey,
     walletId: values["wallet-id"],
   });
 
@@ -769,7 +1052,7 @@ async function runSignTx(wallet, argv) {
   return result;
 }
 
-async function runSendRaw(_wallet, argv) {
+async function runSendRaw(_wallet, argv, runtime) {
   const { values } = parseArgs({
     args: argv,
     options: {
@@ -779,11 +1062,12 @@ async function runSendRaw(_wallet, argv) {
     },
   });
 
-  if (!values["rpc-url"] || !values["raw-tx-hex"]) {
+  const rpcUrl = values["rpc-url"] ?? runtime.rpcUrl;
+  if (!rpcUrl || !values["raw-tx-hex"]) {
     throw new Error("send-raw requires --rpc-url and --raw-tx-hex");
   }
 
-  const provider = createJsonRpcProvider(values["rpc-url"], parseHeaders(values.header));
+  const provider = createJsonRpcProvider(rpcUrl, parseHeaders(values.header));
   const txHash = await provider.request({
     method: "eth_sendRawTransaction",
     params: [values["raw-tx-hex"]],
@@ -797,7 +1081,7 @@ async function runSendRaw(_wallet, argv) {
   };
 }
 
-async function runExecute(wallet, argv) {
+async function runExecute(wallet, argv, runtime) {
   const { values } = parseArgs({
     args: argv,
     options: {
@@ -814,24 +1098,25 @@ async function runExecute(wallet, argv) {
     },
   });
 
-  if (!values["request-id"] || !values["rpc-url"]) {
+  const rpcUrl = values["rpc-url"] ?? runtime.rpcUrl;
+  if (!values["request-id"] || !rpcUrl) {
     throw new Error("execute requires --request-id and --rpc-url");
   }
 
   const envelopeOptions = parseEnvelopeOptions(values);
   const waitForApproval = values["wait-for-approval"]
     ? {
-        timeoutMs: values["approval-timeout-ms"]
-          ? Number(values["approval-timeout-ms"])
-          : undefined,
-        intervalMs: values["approval-interval-ms"]
-          ? Number(values["approval-interval-ms"])
-          : undefined,
+        timeoutMs: parseOptionalPositiveInteger(
+          values["approval-timeout-ms"],
+          "--approval-timeout-ms",
+        ) ?? runtime.timeoutMs,
+        intervalMs: parseOptionalPositiveInteger(
+          values["approval-interval-ms"],
+          "--approval-interval-ms",
+        ) ?? runtime.pollIntervalMs,
       }
     : undefined;
-  const shouldUseWaitObject =
-    waitForApproval && (waitForApproval.timeoutMs !== undefined || waitForApproval.intervalMs !== undefined);
-  const provider = createJsonRpcProvider(values["rpc-url"], parseHeaders(values.header));
+  const provider = createJsonRpcProvider(rpcUrl, parseHeaders(values.header));
 
   const result = await wallet.executeRequest(
     values["request-id"],
@@ -839,7 +1124,7 @@ async function runExecute(wallet, argv) {
     envelopeOptions,
     values["wait-for-approval"]
       ? {
-          waitForApproval: shouldUseWaitObject ? waitForApproval : true,
+          waitForApproval,
         }
       : {},
   );
@@ -960,40 +1245,45 @@ async function runBindPolicy(policyClient, argv) {
 }
 
 export async function runCli(argv = process.argv.slice(2)) {
-  const command = argv[0];
-  const commandArgs = argv.slice(1);
-  const supportedCommands = new Set([
-    "fetch",
-    "transfer",
-    "approve",
-    "call",
-    "sign-tx",
-    "send-raw",
-    "execute",
-    "info",
-    "draft",
-    "create",
-    "simulate",
-    "activate",
-    "bind",
-  ]);
+  const resolvedRuntime = await resolveCliRuntime(argv);
+  return runCliWithRuntime(resolvedRuntime.commandArgv, resolvedRuntime.runtime);
+}
 
+const SUPPORTED_COMMANDS = new Set([
+  "fetch",
+  "transfer",
+  "approve",
+  "call",
+  "sign-tx",
+  "send-raw",
+  "execute",
+  "info",
+  "draft",
+  "create",
+  "simulate",
+  "activate",
+  "bind",
+]);
+
+async function runCliWithRuntime(commandArgv, runtime) {
+  const command = commandArgv[0];
+  const args = commandArgv.slice(1);
   if (!command) {
     throw new Error(
       "Usage: agent-wallet-cli.mjs <fetch|transfer|approve|call|sign-tx|send-raw|execute|info|draft|simulate|create|activate|bind> [options]",
     );
   }
 
-  if (!supportedCommands.has(command)) {
+  if (!SUPPORTED_COMMANDS.has(command)) {
     throw new Error(`Unknown command: ${command}`);
   }
 
-  const context = await loadCommandContext(command);
+  const context = await loadCommandContext(command, runtime);
 
   if (command === "draft") {
     return {
       command: resolveCommandId(command),
-      result: await runDraft(context.sdk, commandArgs),
+      result: await runDraft(context.sdk, args),
     };
   }
 
@@ -1003,49 +1293,49 @@ export async function runCli(argv = process.argv.slice(2)) {
   if (command === "fetch") {
     return {
       command: resolveCommandId(command),
-      result: await runFetch(wallet, commandArgs),
+      result: await runFetch(wallet, args, runtime),
     };
   }
 
   if (command === "transfer") {
     return {
       command: resolveCommandId(command),
-      result: await runTransfer(wallet, commandArgs),
+      result: await runTransfer(wallet, args, runtime),
     };
   }
 
   if (command === "approve") {
     return {
       command: resolveCommandId(command),
-      result: await runApprove(wallet, commandArgs),
+      result: await runApprove(wallet, args, runtime),
     };
   }
 
   if (command === "call") {
     return {
       command: resolveCommandId(command),
-      result: await runContractCall(wallet, commandArgs),
+      result: await runContractCall(wallet, args, runtime),
     };
   }
 
   if (command === "sign-tx") {
     return {
       command: resolveCommandId(command),
-      result: await runSignTx(wallet, commandArgs),
+      result: await runSignTx(wallet, args),
     };
   }
 
   if (command === "send-raw") {
     return {
       command: resolveCommandId(command),
-      result: await runSendRaw(wallet, commandArgs),
+      result: await runSendRaw(wallet, args, runtime),
     };
   }
 
   if (command === "execute") {
     return {
       command: resolveCommandId(command),
-      result: await runExecute(wallet, commandArgs),
+      result: await runExecute(wallet, args, runtime),
     };
   }
 
@@ -1059,28 +1349,28 @@ export async function runCli(argv = process.argv.slice(2)) {
   if (command === "create") {
     return {
       command: resolveCommandId(command),
-      result: await runCreatePolicy(policyClient, commandArgs),
+      result: await runCreatePolicy(policyClient, args),
     };
   }
 
   if (command === "simulate") {
     return {
       command: resolveCommandId(command),
-      result: await runSimulatePolicy(policyClient, commandArgs),
+      result: await runSimulatePolicy(policyClient, args),
     };
   }
 
   if (command === "activate") {
     return {
       command: resolveCommandId(command),
-      result: await runActivatePolicy(policyClient, commandArgs),
+      result: await runActivatePolicy(policyClient, args),
     };
   }
 
   if (command === "bind") {
     return {
       command: resolveCommandId(command),
-      result: await runBindPolicy(policyClient, commandArgs),
+      result: await runBindPolicy(policyClient, args),
     };
   }
 
@@ -1088,11 +1378,24 @@ export async function runCli(argv = process.argv.slice(2)) {
 }
 
 export async function main(argv = process.argv.slice(2)) {
-  const traceId = `trc_${randomUUID()}`;
-  const command = resolveCommandId(argv[0]);
+  let traceId = `trc_${randomUUID()}`;
+  let command = resolveCommandId(undefined);
 
   try {
-    const response = await runCli(argv);
+    const parsedGlobalFlags = parseGlobalCliFlags(argv);
+    if (parsedGlobalFlags.globalFlags.traceId) {
+      traceId = parsedGlobalFlags.globalFlags.traceId;
+    }
+    command = resolveCommandId(parsedGlobalFlags.commandArgv[0]);
+
+    const resolvedRuntime = await resolveCliRuntime(argv, { parsedGlobalFlags });
+    traceId = resolvedRuntime.runtime.traceId ?? traceId;
+    command = resolveCommandId(resolvedRuntime.commandArgv[0]);
+
+    const response = await runCliWithRuntime(
+      resolvedRuntime.commandArgv,
+      resolvedRuntime.runtime,
+    );
     writeStdoutJson(buildSuccessEnvelope(response.command, traceId, response.result));
     return CLI_EXIT_CODES.success;
   } catch (error) {

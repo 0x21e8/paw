@@ -98,22 +98,37 @@ test("resolveBootstrapConfig rejects missing canister id when invite url is lega
   );
 });
 
-test("resolveBootstrapConfig rejects canister mismatch between invite url and persisted config", () => {
-  assert.throws(
-    () =>
-      resolveBootstrapConfig(
-        {
-          identityPath: "/tmp/agent.pem",
-          inviteUrl:
-            "agentwallet://invite?canister_id=ryjl3-tyaaa-aaaaa-aaaba-cai&invite_id=inv-1&invite_secret=secret-1",
-        },
-        {
-          version: 1,
-          canisterId: "uxrrr-q7777-77774-qaaaq-cai",
-          host: "https://icp-api.io",
-          updatedAtNs: 100n,
-        },
-      ),
-    /canister id mismatch/i,
+test("resolveBootstrapConfig lets invite canister override persisted sidecar", () => {
+  const resolved = resolveBootstrapConfig(
+    {
+      identityPath: "/tmp/agent.pem",
+      inviteUrl:
+        "agentwallet://invite?canister_id=ryjl3-tyaaa-aaaaa-aaaba-cai&invite_id=inv-1&invite_secret=secret-1",
+    },
+    {
+      version: 1,
+      canisterId: "uxrrr-q7777-77774-qaaaq-cai",
+      host: "https://icp-api.io",
+      updatedAtNs: 100n,
+    },
   );
+
+  assert.equal(resolved.canisterId, "ryjl3-tyaaa-aaaaa-aaaba-cai");
+});
+
+test("resolveBootstrapConfig lets explicit canister id override persisted sidecar", () => {
+  const resolved = resolveBootstrapConfig(
+    {
+      identityPath: "/tmp/agent.pem",
+      canisterId: "ryjl3-tyaaa-aaaaa-aaaba-cai",
+    },
+    {
+      version: 1,
+      canisterId: "uxrrr-q7777-77774-qaaaq-cai",
+      host: "https://icp-api.io",
+      updatedAtNs: 100n,
+    },
+  );
+
+  assert.equal(resolved.canisterId, "ryjl3-tyaaa-aaaaa-aaaba-cai");
 });

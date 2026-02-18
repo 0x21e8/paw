@@ -581,6 +581,16 @@ function resolveCommandId(rawCommand, rawSubcommand) {
     return "auth";
   }
 
+  if (rawCommand === "wallet") {
+    if (rawSubcommand === "show") {
+      return "wallet.show";
+    }
+    if (rawSubcommand === "balance") {
+      return "wallet.balance";
+    }
+    return "wallet";
+  }
+
   const commandMap = {
     fetch: "x402.pay",
     transfer: "send.transfer",
@@ -1160,6 +1170,38 @@ async function runInfo(wallet) {
   return info;
 }
 
+function parseWalletShowInput(argv) {
+  const { values } = parseArgs({
+    args: argv,
+    options: {
+      "chain-id": { type: "string" },
+      "wallet-id": { type: "string" },
+    },
+  });
+
+  if (!values["chain-id"]) {
+    throw new Error("wallet show requires --chain-id");
+  }
+
+  return {
+    chainId: parsePositiveInteger(values["chain-id"], "--chain-id"),
+    walletId: values["wallet-id"],
+  };
+}
+
+async function runWalletShow(wallet, input) {
+  const info = await wallet.getWalletInfo();
+  if (input.walletId && input.walletId !== info.walletId) {
+    throw new Error("wallet show resolved wallet id does not match --wallet-id");
+  }
+
+  return {
+    walletId: info.walletId,
+    evmAddress: info.evmAddress,
+    chainId: input.chainId,
+  };
+}
+
 function readErrorReasonCode(error) {
   if (error && typeof error === "object" && typeof error.reasonCode === "string") {
     return error.reasonCode;
@@ -1437,6 +1479,7 @@ export async function runCli(argv = process.argv.slice(2)) {
 
 const SUPPORTED_COMMANDS = new Set([
   "auth",
+  "wallet",
   "fetch",
   "transfer",
   "approve",
@@ -1456,7 +1499,7 @@ export async function runCliWithRuntime(commandArgv, runtime, options = {}) {
   const command = commandArgv[0];
   if (!command) {
     throw new Error(
-      "Usage: agent-wallet-cli.mjs <auth claim|auth status|fetch|transfer|approve|call|sign-tx|send-raw|execute|info|draft|simulate|create|activate|bind> [options]",
+      "Usage: agent-wallet-cli.mjs <auth claim|auth status|wallet show|fetch|transfer|approve|call|sign-tx|send-raw|execute|info|draft|simulate|create|activate|bind> [options]",
     );
   }
 
@@ -1481,6 +1524,26 @@ export async function runCliWithRuntime(commandArgv, runtime, options = {}) {
     }
 
     throw new Error("auth requires subcommand <claim|status>");
+  }
+
+  if (command === "wallet") {
+    const subcommand = commandArgv[1];
+    const walletArgs = commandArgv.slice(2);
+
+    if (subcommand === "show") {
+      const input = parseWalletShowInput(walletArgs);
+      const context = await loadCommandContext(command, runtime, {
+        loadSdk: options.loadSdk,
+      });
+      const { wallet } = context;
+
+      return {
+        command: resolveCommandId(command, subcommand),
+        result: await runWalletShow(wallet, input),
+      };
+    }
+
+    throw new Error("wallet requires subcommand <show>");
   }
 
   const args = commandArgv.slice(1);

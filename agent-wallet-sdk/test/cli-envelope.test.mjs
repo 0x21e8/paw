@@ -81,6 +81,15 @@ test("auth claim validation failures preserve auth.claim command id", () => {
   assert.match(envelope.error.message, /auth claim requires --invite/i);
 });
 
+test("wallet show validation failures preserve wallet.show command id", () => {
+  const result = runCanonicalCli(["wallet", "show"]);
+  assert.equal(result.status, CLI_EXIT_CODES.usageValidation);
+
+  const envelope = parseSingleJsonLine(result.stderr, "stderr");
+  assertCommonEnvelopeFields(envelope, false, "wallet.show");
+  assert.match(envelope.error.message, /wallet show requires --chain-id/i);
+});
+
 test("reason code mapping to exit codes is deterministic", () => {
   const cases = [
     ["policy_default_deny", CLI_EXIT_CODES.policyDenied],

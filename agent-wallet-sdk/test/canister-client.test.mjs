@@ -177,6 +177,76 @@ test("submitX402PaymentResult blocks retries outside callback-ready states", asy
   assert.equal(callbackSubmitted, false);
 });
 
+test("submitX402PaymentResult propagates replay conflict for duplicate submissionId", async () => {
+  let attempts = 0;
+
+  const client = new AgentWalletCanisterClient({
+    actor: {
+      async get_request() {
+        return {
+          Ok: {
+            request: {
+              id: "req-replay",
+              status: { SubmittedWithPaymentHeader: null },
+              policy_decision: { AutoApprove: null },
+              terminal_block_number: [],
+              terminal_reason: [],
+              explanation: "x402 replay",
+              created_at_ns: 1n,
+              updated_at_ns: 2n,
+              wallet_id: "wallet-1",
+              tx_hash: [],
+              dedup_key: [],
+              policy_explain: {
+                decision: { AutoApprove: null },
+                evaluated_policies: [],
+                failed_conditions: [],
+                matched_rules: [],
+                reason_code: "AUTO",
+              },
+            },
+            audit_events_total: 0n,
+            audit_events: [],
+          },
+        };
+      },
+      async submit_x402_payment_result() {
+        attempts += 1;
+        if (attempts === 1) {
+          return { Ok: "PaidAndDelivered" };
+        }
+
+        return {
+          Err: {
+            reason_code: "x402_result_replay",
+            message: "x402 payment result replay",
+          },
+        };
+      },
+    },
+  });
+
+  const first = await client.submitX402PaymentResult({
+    requestId: "req-replay",
+    submissionId: "sub-dup",
+    result: "PaidAndDelivered",
+  });
+
+  assert.equal(first, "PaidAndDelivered");
+
+  await assert.rejects(
+    () =>
+      client.submitX402PaymentResult({
+        requestId: "req-replay",
+        submissionId: "sub-dup",
+        result: "PaidAndDelivered",
+      }),
+    (error) => error instanceof CanisterError && error.reasonCode === "x402_result_replay",
+  );
+
+  assert.equal(attempts, 2);
+});
+
 test("getRequest unwraps option fields", async () => {
   const client = new AgentWalletCanisterClient({
     actor: {

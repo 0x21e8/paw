@@ -95,6 +95,14 @@ function unwrapResult<T>(result: CandidResult<T>): T {
   throw new CanisterError(err?.reason_code ?? "UNKNOWN", err?.message ?? "Unknown canister error");
 }
 
+function normalizeRequestStatus(value: unknown): RequestStatus {
+  if (typeof value === "string") {
+    return value as RequestStatus;
+  }
+
+  return variantTag(value) as RequestStatus;
+}
+
 function normalizePolicyExplain(explain: {
   decision: unknown;
   evaluated_policies: string[];
@@ -733,7 +741,7 @@ export class AgentWalletCanisterClient {
       );
     }
 
-    return variantTag(
+    return normalizeRequestStatus(
       unwrapResult(
         await this.actor.submit_x402_payment_result({
           request_id: input.requestId,
@@ -744,7 +752,7 @@ export class AgentWalletCanisterClient {
           payment_response: toOpt(input.paymentResponse),
         }),
       ),
-    ) as RequestStatus;
+    );
   }
 
   async createPolicy(input: CreatePolicyInput): Promise<CreatePolicyResult> {

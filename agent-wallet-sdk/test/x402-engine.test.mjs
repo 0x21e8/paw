@@ -227,6 +227,98 @@ test("fetchWithPayment reports failed paid attempt and throws", async () => {
   assert.equal(reported[0].failureSource, "ProtectedResource");
 });
 
+test("fetchWithPayment reuses callback submissionId for repeated request resume", async () => {
+  const callbackSubmissions = [];
+  const requestStatuses = {
+    id: "req-10",
+    status: { SubmittedWithPaymentHeader: null },
+    policy_decision: { AutoApprove: null },
+    policy_explain: {
+      decision: { AutoApprove: null },
+      evaluated_policies: [],
+      failed_conditions: [],
+      matched_rules: [],
+      reason_code: "AUTO",
+    },
+    terminal_block_number: [],
+    explanation: "x402 resume",
+    created_at_ns: 1n,
+    updated_at_ns: 2n,
+    wallet_id: "wallet-1",
+    tx_hash: [],
+    dedup_key: [],
+  };
+
+  let fetchCalls = 0;
+
+  const engine = new X402PaymentEngine({
+    canisterClient: {
+      async submitX402PaymentRequest() {
+        return {
+          requestId: "req-10",
+          status: "Approved",
+          policyDecision: "AutoApprove",
+          policyExplain: {
+            decision: "AutoApprove",
+            evaluatedPolicies: [],
+            matchedRules: [],
+            failedConditions: [],
+            reasonCode: "AUTO",
+          },
+        };
+      },
+      async buildX402PaymentHeader() {
+        return {
+          requestId: "req-10",
+          status: "SubmittedWithPaymentHeader",
+          paymentHeader: "PAYMENT-SIGNATURE: x402v2:deadbeef",
+        };
+      },
+      async getRequest() {
+        return {
+          request: requestStatuses,
+          auditEventsTotal: 0n,
+          auditEvents: [],
+        };
+      },
+      async submitX402PaymentResult(input) {
+        callbackSubmissions.push(input);
+        return "PaidAndDelivered";
+      },
+      async pollForApproval() {
+        return "Approved";
+      },
+    },
+    fetchFn: async (url, init) => {
+      fetchCalls += 1;
+
+      if (fetchCalls % 2 === 1) {
+        return {
+          status: 402,
+          ok: false,
+          headers: new Headers({ "Payment-Required": toB64("{}") }),
+        };
+      }
+
+      return {
+        status: 200,
+        ok: true,
+        headers: new Headers({ "X-Payment-Response": "ok" }),
+        text: async () => "paid",
+      };
+    },
+    defaultFacilitatorUrl: "https://facilitator",
+  });
+
+  const firstResult = await engine.fetchWithPayment("wallet-1", "https://api.example.com/resource");
+  const secondResult = await engine.fetchWithPayment("wallet-1", "https://api.example.com/resource");
+
+  assert.equal(firstResult.status, 200);
+  assert.equal(secondResult.status, 200);
+  assert.equal(callbackSubmissions.length, 2);
+  assert.equal(callbackSubmissions[0].submissionId, callbackSubmissions[1].submissionId);
+});
+
 test("fetchWithPayment rejects malformed canister payment header and reports facilitator failure", async () => {
   const reported = [];
   const calls = [];

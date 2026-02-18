@@ -20,6 +20,17 @@ function createSubmissionId(): string {
   return `${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }
 
+function createDeterministicSubmissionId(seed: string): string {
+  let hash = 0x811c9dc5 >>> 0;
+
+  for (let index = 0; index < seed.length; index += 1) {
+    hash ^= seed.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+
+  return `x402-result-${hash.toString(16)}`;
+}
+
 function normalizePaymentRequiredHeader(rawHeader: string): string {
   if (!rawHeader) {
     return rawHeader;
@@ -346,9 +357,13 @@ export class X402PaymentEngine {
     });
     const invalidPaymentHeader = canonicalPaymentHeaderFailureReason(builtHeader.paymentHeader);
     if (invalidPaymentHeader) {
+      const submissionId = createDeterministicSubmissionId(
+        `${submitted.requestId}:${builtHeader.paymentHeader}:invalid-header`,
+      );
+
       await this.canisterClient.submitX402PaymentResult({
         requestId: submitted.requestId,
-        submissionId: createSubmissionId(),
+        submissionId,
         result: "PaymentFailed",
         failureSource: "Facilitator",
         failureDetail: invalidPaymentHeader,
@@ -392,9 +407,12 @@ export class X402PaymentEngine {
       );
     }
 
+    const callbackSubmissionId = createDeterministicSubmissionId(
+      `${submitted.requestId}:${builtHeader.paymentHeader}:${paidResponse.status}`,
+    );
     const callbackStatus = await this.canisterClient.submitX402PaymentResult({
       requestId: submitted.requestId,
-      submissionId: createSubmissionId(),
+      submissionId: callbackSubmissionId,
       result: paidResponse.ok ? "PaidAndDelivered" : "PaymentFailed",
       failureSource: paidResponse.ok ? undefined : "ProtectedResource",
       failureDetail: paidResponse.ok ? undefined : `HTTP ${paidResponse.status}`,

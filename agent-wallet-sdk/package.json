@@ -10,10 +10,16 @@
       "types": "./dist/src/index.d.ts",
       "default": "./dist/src/index.js"
     },
+    "./cli": {
+      "default": "./dist/src/agent-wallet-cli.js"
+    },
     "./mcp": {
       "types": "./dist/src/adapters/mcp.d.ts",
       "default": "./dist/src/adapters/mcp.js"
     }
+  },
+  "bin": {
+    "agent-wallet": "./dist/src/agent-wallet-cli.js"
   },
   "files": [
     "dist",

@@ -723,3 +723,212 @@ fn list_wallet_requests_is_wallet_scoped_and_owner_or_bound_agent_enforced() {
     let controller_view = controller_view.expect_err("controller should not bypass wallet scoping");
     assert_eq!(controller_view.reason_code, "unauthorized_wallet_owner");
 }
+
+#[test]
+fn list_wallet_requests_supports_pagination_for_recovery_resume() {
+    let controller = principal(42);
+    let owner = principal(10);
+    let wallet_agent = principal(20);
+
+    let (pic, canister_id) = setup_canister_with_config(
+        vec![],
+        controller,
+        Some(RuntimeConfigInput {
+            require_signup_invite_code: Some(false),
+            ..RuntimeConfigInput::default()
+        }),
+    );
+
+    let _ = register_user(&pic, canister_id, owner);
+    let policy_id = create_policy(
+        &pic,
+        canister_id,
+        controller,
+        owner,
+        allow_transfer_spec(1_000, false),
+    );
+
+    let _agent = register_agent(&pic, canister_id, controller, wallet_agent);
+    let wallet = create_wallet(&pic, canister_id, owner, wallet_agent, "wallet-list");
+    let _binding = bind_wallet_policy(&pic, canister_id, owner, &wallet.wallet_id, vec![policy_id]);
+
+    let first: ApiResult<backend::api::dto::SubmitAgentWalletRequestResponse> = update_call(
+        &pic,
+        canister_id,
+        owner,
+        "submit_agent_wallet_request",
+        encode_one(SubmitAgentWalletRequestInput {
+            wallet_id: wallet.wallet_id.clone(),
+            intent: transfer_intent(12, "0x1111111111111111111111111111111111111111"),
+            explanation: "wallet list recovery one".to_string(),
+            dedup_key: Some("list-recovery-one".to_string()),
+        })
+        .expect("submit input should encode"),
+    );
+    let first = first.expect("first recovery request should pass");
+
+    let second: ApiResult<backend::api::dto::SubmitAgentWalletRequestResponse> = update_call(
+        &pic,
+        canister_id,
+        owner,
+        "submit_agent_wallet_request",
+        encode_one(SubmitAgentWalletRequestInput {
+            wallet_id: wallet.wallet_id.clone(),
+            intent: transfer_intent(13, "0x1111111111111111111111111111111111111111"),
+            explanation: "wallet list recovery two".to_string(),
+            dedup_key: Some("list-recovery-two".to_string()),
+        })
+        .expect("submit input should encode"),
+    );
+    let second = second.expect("second recovery request should pass");
+
+    let listed_all: ApiResult<ListWalletRequestsResponse> = query_call(
+        &pic,
+        canister_id,
+        wallet_agent,
+        "list_wallet_requests",
+        candid::encode_args((
+            wallet.wallet_id.clone(),
+            Some(PaginationInput {
+                offset: Some(0),
+                limit: Some(10),
+            }),
+        ))
+        .expect("list args should encode"),
+    );
+    let listed_all = listed_all.expect("wallet list should succeed for bound agent");
+    assert_eq!(listed_all.total, 2);
+    assert_eq!(listed_all.items.len(), 2);
+    assert!(listed_all
+        .items
+        .iter()
+        .any(|request| request.id == first.request_id));
+    assert!(listed_all
+        .items
+        .iter()
+        .any(|request| request.id == second.request_id));
+    assert!(listed_all
+        .items
+        .iter()
+        .any(|request| request.dedup_key.as_deref() == Some("list-recovery-one")));
+    assert!(listed_all
+        .items
+        .iter()
+        .any(|request| request.dedup_key.as_deref() == Some("list-recovery-two")));
+
+    let listed_first: ApiResult<ListWalletRequestsResponse> = query_call(
+        &pic,
+        canister_id,
+        wallet_agent,
+        "list_wallet_requests",
+        candid::encode_args((
+            wallet.wallet_id.clone(),
+            Some(PaginationInput {
+                offset: Some(0),
+                limit: Some(1),
+            }),
+        ))
+        .expect("list args should encode"),
+    );
+    let listed_first = listed_first.expect("wallet list page one should succeed");
+    let listed_second: ApiResult<ListWalletRequestsResponse> = query_call(
+        &pic,
+        canister_id,
+        wallet_agent,
+        "list_wallet_requests",
+        candid::encode_args((
+            wallet.wallet_id,
+            Some(PaginationInput {
+                offset: Some(1),
+                limit: Some(1),
+            }),
+        ))
+        .expect("list args should encode"),
+    );
+    let listed_second = listed_second.expect("wallet list page two should succeed");
+
+    assert_eq!(listed_first.total, 2);
+    assert_eq!(listed_second.total, 2);
+    assert_eq!(listed_first.items.len(), 1);
+    assert_eq!(listed_second.items.len(), 1);
+    assert_ne!(
+        listed_first.items[0].id, listed_second.items[0].id,
+        "pagination must preserve distinct recovery requests"
+    );
+}
+
+#[test]
+fn get_request_returns_paginated_audit_events_for_recovery_resume() {
+    let controller = principal(42);
+    let owner = principal(10);
+    let wallet_agent = principal(20);
+    let attacker = principal(11);
+
+    let (pic, canister_id) = setup_canister_with_config(
+        vec![],
+        controller,
+        Some(RuntimeConfigInput {
+            require_signup_invite_code: Some(false),
+            ..RuntimeConfigInput::default()
+        }),
+    );
+
+    let _ = register_user(&pic, canister_id, owner);
+    let policy_id = create_policy(
+        &pic,
+        canister_id,
+        controller,
+        owner,
+        allow_transfer_spec(1_000, false),
+    );
+
+    let _agent = register_agent(&pic, canister_id, controller, wallet_agent);
+    let wallet = create_wallet(&pic, canister_id, owner, wallet_agent, "wallet-request-get");
+    let _binding = bind_wallet_policy(&pic, canister_id, owner, &wallet.wallet_id, vec![policy_id]);
+
+    let submitted: ApiResult<backend::api::dto::SubmitAgentWalletRequestResponse> = update_call(
+        &pic,
+        canister_id,
+        owner,
+        "submit_agent_wallet_request",
+        encode_one(SubmitAgentWalletRequestInput {
+            wallet_id: wallet.wallet_id.clone(),
+            intent: transfer_intent(12, "0x1111111111111111111111111111111111111111"),
+            explanation: "wallet request get page".to_string(),
+            dedup_key: Some("request-get-page".to_string()),
+        })
+        .expect("submit input should encode"),
+    );
+    let submitted = submitted.expect("request should be submitted");
+
+    let request_page: ApiResult<GetRequestResponse> = query_call(
+        &pic,
+        canister_id,
+        wallet_agent,
+        "get_request",
+        encode_args((
+            submitted.request_id.clone(),
+            Some(PaginationInput {
+                offset: Some(0),
+                limit: Some(1),
+            }),
+        ))
+        .expect("get request args should encode"),
+    );
+    let request_page = request_page.expect("wallet-bound agent should read request");
+    assert_eq!(request_page.request.id, submitted.request_id);
+    assert_eq!(request_page.request.wallet_id, wallet.wallet_id);
+    assert!(request_page.audit_events_total >= 1);
+    assert!(request_page.audit_events.len() <= request_page.audit_events_total as usize);
+
+    let unauthorized: ApiResult<GetRequestResponse> = query_call(
+        &pic,
+        canister_id,
+        attacker,
+        "get_request",
+        encode_args((submitted.request_id, Option::<PaginationInput>::None))
+            .expect("get request args should encode"),
+    );
+    let unauthorized = unauthorized.expect_err("attacker should not read another wallet's request");
+    assert_eq!(unauthorized.reason_code, "unauthorized_wallet_owner");
+}

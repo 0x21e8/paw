@@ -1246,3 +1246,208 @@ fn e2e_v3_spoofed_supported_capabilities_cannot_bypass_trusted_registry() {
         .expect_err("caller-provided capabilities must not bypass trusted registry");
     assert_eq!(spoofed.reason_code, "x402_facilitator_capability_mismatch");
 }
+
+#[test]
+fn e2e_request_list_recoverability_checks_wallet_scope_and_pagination() {
+    let env = E2eEnv::new();
+    env.seed_auto_approve_policy_binding();
+    let agent = env.agent_driver();
+    let wallet_id = agent.wallet_id();
+
+    let first = agent
+        .submit_transfer(
+            2,
+            "0x1111111111111111111111111111111111111111",
+            "request-list-1",
+        )
+        .expect("first recovery request should submit");
+    let second = agent
+        .submit_transfer(
+            3,
+            "0x1111111111111111111111111111111111111111",
+            "request-list-2",
+        )
+        .expect("second recovery request should submit");
+
+    let listed_full: ApiResult<backend::api::dto::ListWalletRequestsResponse> = query_call(
+        &env.pic,
+        env.canister_id,
+        env.agent,
+        "list_wallet_requests",
+        encode_args((
+            wallet_id.clone(),
+            Some(PaginationInput {
+                offset: Some(0),
+                limit: Some(10),
+            }),
+        ))
+        .expect("list args should encode"),
+    );
+    let listed_full = listed_full.expect("wallet request list should succeed");
+    assert_eq!(listed_full.total, 2);
+    assert_eq!(listed_full.items.len(), 2);
+    assert!(listed_full
+        .items
+        .iter()
+        .any(|request| request.id == first.request_id));
+    assert!(listed_full
+        .items
+        .iter()
+        .any(|request| request.id == second.request_id));
+    assert!(listed_full
+        .items
+        .iter()
+        .any(|request| request.dedup_key.as_deref() == Some("request-list-1")));
+    assert!(listed_full
+        .items
+        .iter()
+        .any(|request| request.dedup_key.as_deref() == Some("request-list-2")));
+
+    let listed_page_one: ApiResult<backend::api::dto::ListWalletRequestsResponse> = query_call(
+        &env.pic,
+        env.canister_id,
+        env.agent,
+        "list_wallet_requests",
+        encode_args((
+            wallet_id.clone(),
+            Some(PaginationInput {
+                offset: Some(0),
+                limit: Some(1),
+            }),
+        ))
+        .expect("list args should encode"),
+    );
+    let listed_page_one = listed_page_one.expect("wallet request list should succeed");
+    let listed_page_two: ApiResult<backend::api::dto::ListWalletRequestsResponse> = query_call(
+        &env.pic,
+        env.canister_id,
+        env.agent,
+        "list_wallet_requests",
+        encode_args((
+            wallet_id.clone(),
+            Some(PaginationInput {
+                offset: Some(1),
+                limit: Some(1),
+            }),
+        ))
+        .expect("list args should encode"),
+    );
+    let listed_page_two = listed_page_two.expect("wallet request list should succeed");
+
+    assert_eq!(listed_page_one.total, 2);
+    assert_eq!(listed_page_two.total, 2);
+    assert_eq!(listed_page_one.items.len(), 1);
+    assert_eq!(listed_page_two.items.len(), 1);
+    assert_ne!(
+        listed_page_one.items[0].id, listed_page_two.items[0].id,
+        "pagination must preserve distinct entries"
+    );
+
+    let unauthorized: ApiResult<backend::api::dto::ListWalletRequestsResponse> = query_call(
+        &env.pic,
+        env.canister_id,
+        env.attacker,
+        "list_wallet_requests",
+        encode_args((wallet_id, None::<PaginationInput>)).expect("list args should encode"),
+    );
+    let unauthorized = unauthorized.expect_err("unbound principal should not list wallet requests");
+    assert_eq!(unauthorized.reason_code, "unauthorized_wallet_owner");
+}
+
+#[test]
+fn e2e_request_resume_reentry_is_safe_after_callbacks() {
+    let env = E2eEnv::new();
+    env.seed_auto_approve_policy_binding();
+    let agent = env.agent_driver();
+
+    let submitted = agent
+        .submit_transfer(
+            5,
+            "0x1111111111111111111111111111111111111111",
+            "resume-replay-safe",
+        )
+        .expect("request submission should pass");
+    assert_eq!(submitted.status, RequestStatus::Approved);
+
+    let request_before = env.get_request_paginated(
+        &submitted.request_id,
+        Some(PaginationInput {
+            offset: Some(0),
+            limit: Some(1),
+        }),
+    );
+    assert_eq!(request_before.request.id, submitted.request_id);
+    assert!(request_before.audit_events.len() <= 1);
+
+    let signed = agent
+        .build_signed_evm_transaction(&submitted.request_id)
+        .expect("approved request should be signable");
+    assert_eq!(signed.status, RequestStatus::Processing);
+
+    let request_after_sign = env.get_request(&submitted.request_id).request;
+    assert_eq!(request_after_sign.status, RequestStatus::Processing);
+
+    let tx_hash = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let hash_status = env
+        .submit_tx_hash(env.agent, &submitted.request_id, tx_hash)
+        .expect("hash callback should be accepted once");
+    assert_eq!(hash_status, RequestStatus::Processing);
+
+    let hash_replay = env
+        .submit_tx_hash(env.agent, &submitted.request_id, tx_hash)
+        .expect_err("hash replay should be deterministic");
+    assert!(
+        matches!(
+            hash_replay.reason_code.as_str(),
+            "replay_tx_hash" | "tx_hash_already_recorded"
+        ),
+        "unexpected replay reason: {}",
+        hash_replay.reason_code
+    );
+
+    let finality_status = env
+        .submit_confirmed_finality(env.agent, &submitted.request_id, 777)
+        .expect("finality callback should reach terminal state");
+    assert_eq!(finality_status, RequestStatus::Confirmed);
+
+    let finality_replay = env
+        .submit_confirmed_finality(env.agent, &submitted.request_id, 778)
+        .expect_err("terminal finality callback replay should not mutate");
+    assert!(!finality_replay.reason_code.is_empty());
+
+    let request_after_finality = env.get_request_paginated(
+        &submitted.request_id,
+        Some(PaginationInput {
+            offset: Some(0),
+            limit: Some(2),
+        }),
+    );
+    assert_eq!(
+        request_after_finality.request.status,
+        RequestStatus::Confirmed
+    );
+
+    let listed: ApiResult<backend::api::dto::ListWalletRequestsResponse> = query_call(
+        &env.pic,
+        env.canister_id,
+        env.agent,
+        "list_wallet_requests",
+        encode_args((
+            agent.wallet_id(),
+            Some(PaginationInput {
+                offset: Some(0),
+                limit: Some(10),
+            }),
+        ))
+        .expect("list args should encode"),
+    );
+    let listed = listed.expect("request list should return existing request");
+    assert!(listed
+        .items
+        .iter()
+        .any(|item| item.id == submitted.request_id));
+    assert!(listed
+        .items
+        .iter()
+        .any(|item| item.dedup_key.as_deref() == Some("resume-replay-safe")));
+}

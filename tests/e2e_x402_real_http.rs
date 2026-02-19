@@ -416,6 +416,185 @@ fn e2e_x402_real_http_human_approval_required() {
     run_x402_scenario(true, 2);
 }
 
+#[test]
+fn x402_request_list_is_recoverable_with_pagination_and_dedup() {
+    let env = E2eEnv::new_with_runtime_config(RuntimeConfigInput {
+        require_signup_invite_code: Some(false),
+        allowed_x402_networks: Some(vec![LOCAL_NETWORK.to_string()]),
+        facilitator_capabilities: Some(vec![FacilitatorCapabilityEntryInput {
+            url: "https://facilitator.example".to_string(),
+            capabilities: vec![X402Capability {
+                scheme: FACILITATOR_SCHEME.to_string(),
+                network: LOCAL_NETWORK.to_string(),
+            }],
+        }]),
+        ..RuntimeConfigInput::default()
+    });
+
+    let policy_id = env.create_policy(x402_allow_spec(
+        false,
+        "https://api.example.com",
+        "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+        "0x1111111111111111111111111111111111111111",
+    ));
+    env.register_agent_with_policies(vec![policy_id]);
+
+    let wallet_id = env.wallet_id();
+    let payment_required = serde_json::to_string(&json!({
+        "x402Version": 2,
+        "accepts": [{
+            "scheme": "exact",
+            "network": LOCAL_NETWORK,
+            "amount": "50",
+            "asset": "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+            "payTo": "0x1111111111111111111111111111111111111111",
+            "maxTimeoutSeconds": 120,
+        }]
+    }))
+    .expect("payment-required payload should serialize");
+
+    let first = env
+        .submit_x402_request(
+            "https://api.example.com",
+            payment_required.clone(),
+            "https://facilitator.example",
+            "x402-list-recovery-1",
+        )
+        .expect("first x402 request should be submitted");
+    let second = env
+        .submit_x402_request(
+            "https://api.example.com",
+            payment_required,
+            "https://facilitator.example",
+            "x402-list-recovery-2",
+        )
+        .expect("second x402 request should be submitted");
+
+    let listed_all: ApiResult<backend::api::dto::ListWalletRequestsResponse> = query_call(
+        &env.pic,
+        env.canister_id,
+        env.agent,
+        "list_wallet_requests",
+        encode_args((
+            wallet_id.clone(),
+            Some(PaginationInput {
+                offset: Some(0),
+                limit: Some(10),
+            }),
+        ))
+        .expect("list args should encode"),
+    );
+    let listed_all = listed_all.expect("x402 request list should succeed");
+    assert_eq!(listed_all.total, 2);
+    assert_eq!(listed_all.items.len(), 2);
+    assert!(listed_all
+        .items
+        .iter()
+        .any(|request| request.id == first.request_id));
+    assert!(listed_all
+        .items
+        .iter()
+        .any(|request| request.id == second.request_id));
+    assert!(listed_all
+        .items
+        .iter()
+        .any(|request| request.dedup_key.as_deref() == Some("x402-list-recovery-1")));
+    assert!(listed_all
+        .items
+        .iter()
+        .any(|request| request.dedup_key.as_deref() == Some("x402-list-recovery-2")));
+
+    let listed_first: ApiResult<backend::api::dto::ListWalletRequestsResponse> = query_call(
+        &env.pic,
+        env.canister_id,
+        env.agent,
+        "list_wallet_requests",
+        encode_args((
+            wallet_id.clone(),
+            Some(PaginationInput {
+                offset: Some(0),
+                limit: Some(1),
+            }),
+        ))
+        .expect("list args should encode"),
+    );
+    let listed_first = listed_first.expect("wallet request list first page should succeed");
+    let listed_second: ApiResult<backend::api::dto::ListWalletRequestsResponse> = query_call(
+        &env.pic,
+        env.canister_id,
+        env.agent,
+        "list_wallet_requests",
+        encode_args((
+            wallet_id,
+            Some(PaginationInput {
+                offset: Some(1),
+                limit: Some(1),
+            }),
+        ))
+        .expect("list args should encode"),
+    );
+    let listed_second = listed_second.expect("wallet request list second page should succeed");
+
+    assert_eq!(listed_first.total, 2);
+    assert_eq!(listed_second.total, 2);
+    assert_eq!(listed_first.items.len(), 1);
+    assert_eq!(listed_second.items.len(), 1);
+    assert_ne!(
+        listed_first.items[0].id, listed_second.items[0].id,
+        "pagination must preserve distinct entries"
+    );
+
+    let unauthorized: ApiResult<backend::api::dto::ListWalletRequestsResponse> = query_call(
+        &env.pic,
+        env.canister_id,
+        env.attacker,
+        "list_wallet_requests",
+        encode_args((
+            env.wallet_id(),
+            Some(PaginationInput {
+                offset: Some(0),
+                limit: Some(1),
+            }),
+        ))
+        .expect("list args should encode"),
+    );
+    let unauthorized =
+        unauthorized.expect_err("attacker should not list another wallet's requests");
+    assert_eq!(unauthorized.reason_code, "unauthorized_wallet_owner");
+
+    let header = env
+        .build_x402_payment_header(
+            &first.request_id,
+            "https://facilitator.example",
+            "x402-list-replay",
+        )
+        .expect("x402 header should be buildable for settled request");
+    assert_eq!(header.status, RequestStatus::SignedPaymentPayload);
+
+    let settled = env
+        .submit_x402_payment_result(
+            &first.request_id,
+            Some(r#"{"status":"ok"}"#.to_string()),
+            "x402-list-replay",
+        )
+        .expect("x402 payment result should settle request");
+    assert_eq!(settled, RequestStatus::PaidAndDelivered);
+
+    let settled_view = env.get_request(&first.request_id);
+    assert_eq!(settled_view.request.status, RequestStatus::PaidAndDelivered);
+    assert!(settled_view.audit_events_total >= 1);
+    assert!(settled_view.audit_events.len() <= settled_view.audit_events_total as usize);
+
+    let settled_replay = env
+        .submit_x402_payment_result(
+            &first.request_id,
+            Some(r#"{"status":"ok"}"#.to_string()),
+            "x402-list-replay",
+        )
+        .expect_err("x402 result submission must be replay protected");
+    assert_eq!(settled_replay.reason_code, ReasonCode::X402_RESULT_REPLAY);
+}
+
 fn run_x402_scenario(require_approval: bool, seed: u16) {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()

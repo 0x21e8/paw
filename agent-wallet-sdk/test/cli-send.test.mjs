@@ -1,5 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { runCliWithRuntime } from "../dist/src/agent-wallet-cli.js";
 
 const BASE_RUNTIME = Object.freeze({
@@ -10,6 +14,21 @@ const BASE_RUNTIME = Object.freeze({
   pollIntervalMs: 2_000,
   rpcUrl: "https://rpc.example",
 });
+
+function createTempIdentityWorkspace() {
+  const directory = mkdtempSync(path.join(tmpdir(), "agent-wallet-cli-"));
+  return {
+    directory,
+    identityPath: path.join(directory, "agent-identity.json"),
+    cleanup() {
+      rmSync(directory, { recursive: true, force: true });
+    },
+  };
+}
+
+function requestJournalPath(identityPath) {
+  return `${identityPath}.agent-wallet-run-journal.json`;
+}
 
 function buildRequestState(requestId, status) {
   return {
@@ -531,7 +550,7 @@ test("request resume executes tx submit when request is approved", async () => {
 
   assert.equal(result.command, "request.resume");
   assert.equal(result.result.status, "Processing");
-  assert.equal(calls[calls.length - 1].method, "executeRequest");
+  assert.equal(calls.some((entry) => entry.method === "executeRequest"), true);
 });
 
 test("request resume is no-op when request is terminal and returns non-resumable state", async () => {
@@ -550,6 +569,114 @@ test("request resume is no-op when request is terminal and returns non-resumable
   assert.equal(result.command, "request.resume");
   assert.equal(result.result.resumable, false);
   assert.equal(result.result.nextAction, undefined);
+});
+
+test("request resume can recover context from local run journal", async () => {
+  const workspace = createTempIdentityWorkspace();
+  const runtime = {
+    ...BASE_RUNTIME,
+    identityPath: workspace.identityPath,
+    traceId: "trc_resume_journal",
+  };
+
+  try {
+    const { sdk } = createSdkStub({
+      requestStates: {
+        "req-1": buildRequestState("req-1", "Approved"),
+      },
+    });
+
+    const getResult = await runCliWithRuntime(
+      ["request", "get", "--request-id", "req-1"],
+      runtime,
+      { loadSdk: async () => sdk },
+    );
+    assert.equal(getResult.command, "request.get");
+    assert.equal(getResult.result.nextAction, "tx submit-network");
+
+    const journalRaw = await fs.readFile(requestJournalPath(runtime.identityPath), "utf8");
+    const journal = JSON.parse(journalRaw);
+    assert.equal(journal.requestId, "req-1");
+    assert.equal(journal.dedupKey, "dedup-1");
+    assert.equal(journal.traceId, "trc_resume_journal");
+    const mode = (await fs.stat(requestJournalPath(runtime.identityPath))).mode & 0o777;
+    assert.equal(mode, 0o600);
+
+    const resumed = await runCliWithRuntime(
+      [
+        "request",
+        "resume",
+        "--rpc-url",
+        "https://rpc.example",
+        "--nonce",
+        "9",
+        "--gas-limit",
+        "21000",
+        "--max-fee-per-gas",
+        "1000000000",
+        "--max-priority-fee-per-gas",
+        "100000000",
+      ],
+      runtime,
+      { loadSdk: async () => sdk },
+    );
+
+    assert.equal(resumed.command, "request.resume");
+    assert.equal(resumed.result.status, "Processing");
+  } finally {
+    workspace.cleanup();
+  }
+});
+
+test("request resume rejects stale run journal entries", async () => {
+  const workspace = createTempIdentityWorkspace();
+
+  try {
+    const runtime = {
+      ...BASE_RUNTIME,
+      identityPath: workspace.identityPath,
+      traceId: "trc_resume_current",
+    };
+    const { sdk } = createSdkStub({
+      requestStates: {
+        "req-1": buildRequestState("req-1", "Approved"),
+      },
+    });
+
+    await runCliWithRuntime(
+      ["request", "get", "--request-id", "req-1"],
+      runtime,
+      { loadSdk: async () => sdk },
+    );
+
+    await assert.rejects(
+      () =>
+        runCliWithRuntime(
+          [
+            "request",
+            "resume",
+            "--rpc-url",
+            "https://rpc.example",
+            "--nonce",
+            "9",
+            "--gas-limit",
+            "21000",
+            "--max-fee-per-gas",
+            "1000000000",
+            "--max-priority-fee-per-gas",
+            "100000000",
+          ],
+          {
+            ...runtime,
+            traceId: "trc_resume_other",
+          },
+          { loadSdk: async () => sdk },
+        ),
+      /active matching request journal entry/i,
+    );
+  } finally {
+    workspace.cleanup();
+  }
 });
 
 test("execute command is unsupported after tx submit-network migration", async () => {

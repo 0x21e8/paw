@@ -132,6 +132,8 @@ const GLOBAL_DEFAULTS = Object.freeze({
   timeoutMs: 300_000,
   pollIntervalMs: 2_000,
 });
+const REQUEST_RUN_JOURNAL_FILE_SUFFIX = ".agent-wallet-run-journal.json";
+const REQUEST_RUN_JOURNAL_SCHEMA_VERSION = "aw-cli.run-journal.v1";
 
 function coalesceLayerValue(...candidates) {
   for (const candidate of candidates) {
@@ -404,6 +406,129 @@ export async function resolveCliRuntime(argv = process.argv.slice(2), options = 
       sidecarConfig,
     }),
   };
+}
+
+function resolveRequestJournalPath(runtime) {
+  return `${runtime.identityPath}${REQUEST_RUN_JOURNAL_FILE_SUFFIX}`;
+}
+
+async function readRequestJournal(runtime) {
+  const path = resolveRequestJournalPath(runtime);
+  try {
+    // @ts-ignore - node built-in module types are not bundled in this repo root.
+    const fs = await import("node:fs/promises");
+    const raw = await fs.readFile(path, "utf8");
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") {
+      return undefined;
+    }
+    if (
+      typeof parsed.traceId !== "string" ||
+      typeof parsed.requestId !== "string" ||
+      typeof parsed.dedupKey !== "string" ||
+      typeof parsed.step !== "string"
+    ) {
+      return undefined;
+    }
+
+    return {
+      traceId: parsed.traceId,
+      requestId: parsed.requestId,
+      dedupKey: parsed.dedupKey,
+      step: parsed.step,
+    };
+  } catch (error) {
+    if (error && error.code === "ENOENT") {
+      return undefined;
+    }
+    throw error;
+  }
+}
+
+async function writeRequestJournal(runtime, entry) {
+  const path = resolveRequestJournalPath(runtime);
+  // @ts-ignore - node built-in module types are not bundled in this repo root.
+  const fs = await import("node:fs/promises");
+  // @ts-ignore - node built-in module types are not not bundled in this repo root.
+  const nodePath = await import("node:path");
+
+  await fs.mkdir(nodePath.dirname(path), { recursive: true });
+  await fs.writeFile(
+    path,
+    JSON.stringify({
+      schemaVersion: REQUEST_RUN_JOURNAL_SCHEMA_VERSION,
+      ...entry,
+      updatedAtNs: `${Date.now()}000000`,
+    }, null, 2),
+    { mode: 0o600 },
+  );
+}
+
+async function clearRequestJournal(runtime) {
+  const path = resolveRequestJournalPath(runtime);
+  try {
+    // @ts-ignore - node built-in module types are not bundled in this repo root.
+    const fs = await import("node:fs/promises");
+    await fs.unlink(path);
+  } catch (error) {
+    if (error && error.code === "ENOENT") {
+      return;
+    }
+    throw error;
+  }
+}
+
+function buildRequestJournalStep(recovery) {
+  if (recovery?.nextAction) {
+    return recovery.nextAction;
+  }
+
+  return "request.complete";
+}
+
+async function persistRequestJournal(policyClient, runtime, requestId) {
+  const requestState = await policyClient.getRequest(requestId);
+  const recovery = buildRequestRecoveryResult(requestState);
+  const step = buildRequestJournalStep(recovery);
+  const entry = {
+    traceId: runtime.traceId,
+    requestId: recovery.request.id,
+    dedupKey: recovery.request.dedupKey,
+    step,
+  };
+
+  if (recovery.resumable) {
+    await writeRequestJournal(runtime, entry);
+    return recovery;
+  }
+
+  await clearRequestJournal(runtime);
+  return recovery;
+}
+
+async function resolveRequestIdForResume(policyClient, wallet, input, runtime) {
+  if (input.requestId || input.dedupKey) {
+    return resolveRequestIdFromReference(policyClient, wallet, input);
+  }
+
+  const journal = await readRequestJournal(runtime);
+  if (!journal) {
+    return resolveRequestIdFromReference(policyClient, wallet, input);
+  }
+
+  if (runtime.traceId && journal.traceId && runtime.traceId !== journal.traceId) {
+    throw new Error(
+      "request resume requires --request-id or --dedup-key or active matching request journal entry",
+    );
+  }
+
+  if (runtime.dedupKey && journal.dedupKey !== runtime.dedupKey) {
+    throw new Error(
+      "request resume requires --request-id or --dedup-key or matching dedup key in active request journal",
+    );
+  }
+
+  return journal.requestId;
 }
 
 function buildWalletConfig(runtime, options = {}) {
@@ -1617,7 +1742,8 @@ function normalizeUnsignedBigInt(value, label) {
   return parsed;
 }
 
-function parseRequestResumeInput(argv, runtime) {
+function parseRequestResumeInput(argv, runtime, options = {}) {
+  const { required = true } = options;
   const { values } = parseArgs({
     args: argv,
     options: {
@@ -1641,7 +1767,7 @@ function parseRequestResumeInput(argv, runtime) {
   });
 
   const dedupKey = values["dedup-key"] ?? runtime.dedupKey;
-  if (!values["request-id"] && !dedupKey) {
+  if (!values["request-id"] && !dedupKey && required) {
     throw new Error("request resume requires --request-id or --dedup-key");
   }
 
@@ -1796,32 +1922,39 @@ async function runWalletBalance(wallet, input) {
   };
 }
 
-async function runRequestGet(policyClient, wallet, input) {
+async function runRequestGet(policyClient, wallet, runtime, input) {
   const requestId = await resolveRequestIdFromReference(policyClient, wallet, input);
   const requestState = await policyClient.getRequest(requestId);
-  return buildRequestRecoveryResult(requestState);
+  const result = buildRequestRecoveryResult(requestState);
+  await persistRequestJournal(policyClient, runtime, requestId);
+  return result;
 }
 
 async function runRequestWait(policyClient, wallet, runtime, input) {
   const requestId = await resolveRequestIdFromReference(policyClient, wallet, input);
   const requestState = await waitForRequestState(policyClient, requestId, runtime);
-  return {
+  const result = {
     ...buildRequestRecoveryResult(requestState),
   };
+  await persistRequestJournal(policyClient, runtime, requestId);
+  return result;
 }
 
 async function runRequestResume(context, input, runtime) {
   const { policyClient, wallet } = context;
-  const requestId = await resolveRequestIdFromReference(policyClient, wallet, input);
+  const requestId = await resolveRequestIdForResume(policyClient, wallet, input, runtime);
   const requestState = await policyClient.getRequest(requestId);
-  const recovery = buildRequestRecoveryResult(requestState);
+  let requestStateSnapshot = requestState;
+  const recovery = buildRequestRecoveryResult(requestStateSnapshot);
 
   if (!recovery.resumable) {
+    await persistRequestJournal(policyClient, runtime, requestId);
     return recovery;
   }
 
   if (recovery.nextAction === "request wait") {
     if (!input.hasExecution && !input.hasFinality && !input.requestStatusHash) {
+      await persistRequestJournal(policyClient, runtime, requestId);
       return recovery;
     }
 
@@ -1833,18 +1966,23 @@ async function runRequestResume(context, input, runtime) {
         input.envelopeOptions,
         input.waitForApproval ? { waitForApproval: input.waitForApproval } : {},
       );
+      requestStateSnapshot = await policyClient.getRequest(requestId);
+      await persistRequestJournal(policyClient, runtime, requestId);
       return {
         requestId,
+        ...buildRequestRecoveryResult(requestStateSnapshot),
         ...executeResult,
         status: executeResult.status ?? executeResult.callbackStatus,
       };
     }
 
-    return runRequestWait(policyClient, wallet, runtime, { requestId });
+    const resumed = await runRequestWait(policyClient, wallet, runtime, { requestId });
+    return resumed;
   }
 
   if (recovery.nextAction === "tx submit-network") {
     if (!input.hasExecution) {
+      await persistRequestJournal(policyClient, runtime, requestId);
       return recovery;
     }
 
@@ -1865,8 +2003,11 @@ async function runRequestResume(context, input, runtime) {
       input.envelopeOptions,
       input.waitForApproval ? { waitForApproval: input.waitForApproval } : {},
     );
+    requestStateSnapshot = await policyClient.getRequest(requestId);
+    await persistRequestJournal(policyClient, runtime, requestId);
     return {
       requestId,
+      ...buildRequestRecoveryResult(requestStateSnapshot),
       ...executeResult,
       status: executeResult.status ?? executeResult.callbackStatus,
     };
@@ -1874,6 +2015,7 @@ async function runRequestResume(context, input, runtime) {
 
   if (recovery.nextAction === "tx callback-finality") {
     if (!input.hasFinality) {
+      await persistRequestJournal(policyClient, runtime, requestId);
       return recovery;
     }
 
@@ -1891,7 +2033,10 @@ async function runRequestResume(context, input, runtime) {
       reason: input.finality.reason,
     };
     const finalityStatusResult = await wallet.submitTxFinality(request);
+    requestStateSnapshot = await policyClient.getRequest(requestId);
+    await persistRequestJournal(policyClient, runtime, requestId);
     return {
+      ...buildRequestRecoveryResult(requestStateSnapshot),
       status: finalityStatusResult,
       finalityStatus: finalityStatusResult,
     };
@@ -1899,13 +2044,17 @@ async function runRequestResume(context, input, runtime) {
 
   if (input.requestStatusHash) {
     const txHashStatus = await wallet.submitTxHash(requestId, input.requestStatusHash);
+    requestStateSnapshot = await policyClient.getRequest(requestId);
+    await persistRequestJournal(policyClient, runtime, requestId);
     return {
+      ...buildRequestRecoveryResult(requestStateSnapshot),
       requestId,
       status: txHashStatus,
       callbackStatus: txHashStatus,
     };
   }
 
+  await persistRequestJournal(policyClient, runtime, requestId);
   return recovery;
 }
 
@@ -2507,7 +2656,7 @@ export async function runCliWithRuntime(commandArgv, runtime, options = {}) {
       const input = parseRequestReferenceInput(requestArgs, runtime, { commandLabel: "request get" });
       return {
         command: resolveCommandId(command, requestSubcommand),
-        result: await runRequestGet(context.policyClient, context.wallet, input),
+        result: await runRequestGet(context.policyClient, context.wallet, runtime, input),
       };
     }
 
@@ -2520,7 +2669,7 @@ export async function runCliWithRuntime(commandArgv, runtime, options = {}) {
     }
 
     if (requestSubcommand === "resume") {
-      const input = parseRequestResumeInput(requestArgs, runtime);
+      const input = parseRequestResumeInput(requestArgs, runtime, { required: false });
       return {
         command: resolveCommandId(command, requestSubcommand),
         result: await runRequestResume(context, input, runtime),

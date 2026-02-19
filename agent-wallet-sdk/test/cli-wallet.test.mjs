@@ -259,3 +259,88 @@ test("wallet balance fails when rpc url is missing for chain", async () => {
     },
   );
 });
+
+test("wallet balance normalizes token addresses before eth_call", async () => {
+  const info = {
+    principal: "w7x7r-cok77-xa",
+    walletId: "wal-123",
+    evmAddress: "0x1111111111111111111111111111111111111111",
+  };
+  const token = "0xABCDEFABCDEFABCDEFABCDEFABCDEFABCDEFABCD";
+  const normalizedToken = token.toLowerCase();
+  const calls = [];
+  const originalFetch = globalThis.fetch;
+
+  try {
+    globalThis.fetch = async (_url, init) => {
+      const payload = JSON.parse(init.body);
+      calls.push(payload);
+
+      if (payload.method === "eth_getBalance") {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ jsonrpc: "2.0", id: payload.id, result: "0x64" }),
+          text: async () => "",
+        };
+      }
+
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ jsonrpc: "2.0", id: payload.id, result: "0x05" }),
+        text: async () => "",
+      };
+    };
+
+    const result = await runCliWithRuntime(
+      ["wallet", "balance", "--chain-id", "8453", "--token", token],
+      BASE_RUNTIME,
+      {
+        loadSdk: async () => ({ AgentWallet: { create: async () => createWalletStub(info) } }),
+      },
+    );
+
+    assert.equal(result.command, "wallet.balance");
+    assert.equal(calls[1].params[0].to, normalizedToken);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("wallet balance defaults block tag to latest", async () => {
+  const info = {
+    principal: "w7x7r-cok77-xa",
+    walletId: "wal-123",
+    evmAddress: "0x1111111111111111111111111111111111111111",
+  };
+  const calls = [];
+  const originalFetch = globalThis.fetch;
+
+  try {
+    globalThis.fetch = async (_url, init) => {
+      const payload = JSON.parse(init.body);
+      calls.push(payload);
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ jsonrpc: "2.0", id: payload.id, result: "0x64" }),
+        text: async () => "",
+      };
+    };
+
+    const result = await runCliWithRuntime(
+      ["wallet", "balance", "--chain-id", "8453"],
+      BASE_RUNTIME,
+      {
+        loadSdk: async () => ({ AgentWallet: { create: async () => createWalletStub(info) } }),
+      },
+    );
+
+    assert.equal(result.command, "wallet.balance");
+    assert.deepEqual(result.result.tokenBalances, []);
+    assert.equal(calls[0].params[1], "latest");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

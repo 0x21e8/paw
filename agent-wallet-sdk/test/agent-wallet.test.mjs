@@ -16,6 +16,94 @@ function makeWallet(input = {}) {
   });
 }
 
+function policyExplainFixture() {
+  return {
+    decision: "AutoApprove",
+    evaluatedPolicies: [],
+    matchedRules: [],
+    failedConditions: [],
+    reasonCode: "AUTO",
+  };
+}
+
+test("send delegates to EVM action transfer adapter", async () => {
+  const calls = [];
+  const expected = {
+    requestId: "req-send-1",
+    status: "Approved",
+    policyDecision: "AutoApprove",
+    policyExplain: policyExplainFixture(),
+  };
+  const wallet = makeWallet({
+    evmActions: {
+      async transfer(input) {
+        calls.push(input);
+        return expected;
+      },
+    },
+  });
+
+  const input = {
+    chainId: 8453,
+    to: "0x1111111111111111111111111111111111111111",
+    amount: "1.23",
+    explanation: "pay",
+    dedupKey: "dedup-1",
+  };
+  const result = await wallet.send(input);
+
+  assert.deepEqual(calls, [input]);
+  assert.deepEqual(result, expected);
+});
+
+test("waitForApproval throws when request is still pending", async () => {
+  const wallet = makeWallet({
+    canisterClient: {
+      async pollForApproval() {
+        return "PendingApproval";
+      },
+    },
+  });
+
+  await assert.rejects(
+    () => wallet.waitForApproval("req-2"),
+    (error) => /Request is still pending approval/.test(error.message),
+  );
+});
+
+test("waitForApproval returns non-pending status", async () => {
+  const wallet = makeWallet({
+    canisterClient: {
+      async pollForApproval() {
+        return "Approved";
+      },
+    },
+  });
+
+  const status = await wallet.waitForApproval("req-3");
+  assert.equal(status, "Approved");
+});
+
+test("refreshWalletInfo updates cached wallet info", async () => {
+  const wallet = makeWallet({
+    canisterClient: {
+      async getWalletInfo() {
+        return {
+          principal: "bbbbb-aa",
+          walletId: "wallet-2",
+          evmAddress: "0x2222222222222222222222222222222222222222",
+        };
+      },
+    },
+  });
+
+  const before = await wallet.getWalletInfo();
+  const after = await wallet.refreshWalletInfo();
+
+  assert.equal(before.walletId, "wallet-1");
+  assert.equal(after.walletId, "wallet-2");
+});
+
 test("executeRequest signs, broadcasts raw tx, and reports hash callback", async () => {
   const calls = {
     poll: [],

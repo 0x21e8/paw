@@ -1,11 +1,11 @@
 ---
 name: agent-wallet
-description: Use Agent Wallet to pay x402-protected HTTP resources and submit governed EVM transaction intents through an ICP canister. Trigger this skill when an agent needs to fetch a paid endpoint, transfer tokens, call contracts, or inspect wallet identity using AGENT_WALLET_* environment variables.
+description: Use Agent Wallet to run machine-first ICP x402 payment and governed EVM flows through the canonical CLI.
 ---
 
 # Agent Wallet Skill
 
-Use `agent-wallet-cli.mjs` for wallet actions.
+Use the canonical `agent-wallet` command (or local shim entrypoints) for wallet actions.
 
 ## Required Environment
 
@@ -15,6 +15,7 @@ Use `agent-wallet-cli.mjs` for wallet actions.
 
 - `AGENT_WALLET_CANISTER_ID`: canister ID (optional when invite URL includes `canister_id` or local bootstrap config exists)
 - `ICP_HOST`: defaults to `https://icp-api.io`
+- `AGENT_WALLET_PROFILE`: profile (`ic`, `local`, etc.), defaults to `ic`
 - `X402_FACILITATOR_URL`: default x402 facilitator URL override
 - `AGENT_WALLET_INVITE_URL`: full invitation URL (`agentwallet://invite?...`) for first-run onboarding
 - `AGENT_WALLET_INVITE_ID`: invite ID for first-run claim
@@ -22,107 +23,96 @@ Use `agent-wallet-cli.mjs` for wallet actions.
 
 ## Commands
 
-`fetch`:
+`auth claim`:
 
 ```bash
-node {baseDir}/agent-wallet-cli.mjs fetch \
-  --url "https://api.example.com/paid-endpoint" \
-  --explanation "Fetch market data"
+agent-wallet auth claim --invite "agentwallet://invite?invite_id=...&invite_secret=...&canister_id=..."
 ```
 
-`transfer`:
+`auth status`:
 
 ```bash
-node {baseDir}/agent-wallet-cli.mjs transfer \
-  --chain-id 8453 \
-  --token "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913" \
-  --to "0x1111111111111111111111111111111111111111" \
-  --amount "1000000" \
-  --explanation "Pay vendor invoice #2042"
+agent-wallet auth status
 ```
 
-`approve`:
+`wallet show`:
 
 ```bash
-node {baseDir}/agent-wallet-cli.mjs approve \
-  --chain-id 8453 \
-  --token "0xToken" \
-  --spender "0xSpender" \
-  --amount "1000000" \
-  --explanation "Approve spend"
+agent-wallet wallet show --chain-id 8453 --wallet-id wallet-1
 ```
 
-`call`:
+`wallet balance`:
 
 ```bash
-node {baseDir}/agent-wallet-cli.mjs call \
-  --chain-id 8453 \
-  --to "0xContract" \
-  --calldata "0xabcdef" \
-  --explanation "Execute contract call"
+agent-wallet wallet balance --chain-id 8453 --token "0xA0b86991C6218b36c1D19D4a2e9Eb0cE3606eb48"
 ```
 
-`sign-tx`:
+`x402 pay`:
 
 ```bash
-node {baseDir}/agent-wallet-cli.mjs sign-tx \
-  --request-id "req-123" \
-  --nonce "7" \
-  --gas-limit "21000" \
-  --max-fee-per-gas "1000000000" \
-  --max-priority-fee-per-gas "100000000"
+agent-wallet x402 pay "https://api.example.com/paid-endpoint" --dedup-key "run-1" --max-amount "1000000000000000000"
 ```
 
-`send-raw`:
+`send`:
 
 ```bash
-node {baseDir}/agent-wallet-cli.mjs send-raw \
-  --rpc-url "https://mainnet.base.org" \
-  --raw-tx-hex "0x02..."
+agent-wallet send --chain-id 8453 --to "0x1111111111111111111111111111111111111111" --amount "1000000" --explanation "Pay treasury invoice"
 ```
 
-`execute`:
+`policy create` (operator/governance profile required):
 
 ```bash
-node {baseDir}/agent-wallet-cli.mjs execute \
-  --request-id "req-123" \
-  --rpc-url "https://mainnet.base.org" \
-  --nonce "7" \
-  --gas-limit "21000" \
-  --max-fee-per-gas "1000000000" \
-  --max-priority-fee-per-gas "100000000" \
-  --wait-for-approval
+agent-wallet policy create --owner-id "abcd...ef" --spec '{ "rules": [], "condition_sets": [], "aggregations": [] }'
 ```
 
-`create`:
+`policy simulate`:
 
 ```bash
-node {baseDir}/agent-wallet-cli.mjs create \
-  --owner-id "abcd...ef" \
-  --spec '{ "rules": [...], "conditionSets": [], "aggregations": [] }'
+agent-wallet policy simulate --policy-ids "policy-123" --method "eth_sendTransaction" --intent '{ "chainId": 8453, "kind": "Transfer", "to": "0x111111...", "amount": "1000" }'
 ```
 
-`simulate`:
+`policy change-submit` / `policy change-decide` (operator/governance profile required):
 
 ```bash
-node {baseDir}/agent-wallet-cli.mjs simulate \
-  --policy-ids "policy-123" \
-  --method "eth_sendTransaction" \
-  --intent '{ "method": "Transfer", "chainId": 8453, "evm": { "kind": "Transfer", "to": "0x1111111111111111111111111111111111111111", "amount": "500000" } }'
+agent-wallet policy change-submit --policy-id "policy-1" --base-version 3 --proposed-spec '{ "rules": [], "condition_sets": [], "aggregations": [] }' --explanation "Raise spend cap"
+agent-wallet policy change-decide --change-id "chg-1" --decision approve
+```
+
+`tx submit-network`:
+
+```bash
+agent-wallet tx submit-network --request-id "req-123" --rpc-url "https://mainnet.base.org" --nonce "7" --gas-limit "21000" --max-fee-per-gas "1000000000" --max-priority-fee-per-gas "100000000"
+```
+
+`request list` / `request get` / `request wait` / `request resume`:
+
+```bash
+agent-wallet request list
+agent-wallet request get --request-id "req-123"
+agent-wallet request wait --request-id "req-123" --timeout-ms 120000
+agent-wallet request resume --dedup-key "run-1"
+```
+
+`diag explain`:
+
+```bash
+agent-wallet diag explain --request-id "req-123"
+agent-wallet diag reason --reason-code policy_default_deny
 ```
 
 `info`:
 
 ```bash
-node {baseDir}/agent-wallet-cli.mjs info
+agent-wallet info
 ```
 
-## Policy flow notes
+## Notes
 
-Policy flow notes are maintained through `create`, `simulate`, and governance-approved workflows.
+- `approval` is not a direct CLI namespace in this flow. Observe pending approvals via `request` command output.
+- `transfer`, `approve`, `call`, `execute`, `policy activate`, and `policy bind` are not exposed on the agent CLI.
 
 ## Rules
 
-- Always include a concrete `--explanation` for every payment and EVM action.
-- If a response is denied or pending approval, return the policy context to the user and stop.
-- Do not mutate parameters to bypass policy decisions.
+- Always include a concrete `--explanation` for governed wallet actions.
+- Preserve command IDs and request IDs in logs and diagnostics.
+- Keep execution deterministic and prefer request state transitions over ad hoc retries.

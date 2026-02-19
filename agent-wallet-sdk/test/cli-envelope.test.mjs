@@ -53,19 +53,31 @@ test("canonical CLI writes JSON error envelope to stderr", () => {
   assert.equal(typeof envelope.error.retryable, "boolean");
 });
 
-test("legacy policy commands are rejected by the agent-facing CLI", () => {
-  const result = runCanonicalCli([
-    "draft",
-    "--text",
-    "allow transfers up to 1 ether to 0x1111111111111111111111111111111111111111",
-  ]);
-  assert.equal(result.status, CLI_EXIT_CODES.usageValidation);
-  assert.equal(result.stdout, "");
+test("agent-facing CLI rejects removed policy commands", () => {
+  const legacyCommands = [
+    { args: ["draft"], expectedCommand: "draft", expectedMessage: /Unknown command: draft/i },
+    {
+      args: ["policy", "activate"],
+      expectedCommand: "policy",
+      expectedMessage: /Unknown command: policy/i,
+    },
+    {
+      args: ["policy", "bind"],
+      expectedCommand: "policy",
+      expectedMessage: /Unknown command: policy/i,
+    },
+  ];
 
-  const envelope = parseSingleJsonLine(result.stderr, "stderr");
-  assertCommonEnvelopeFields(envelope, false, "draft");
-  assert.equal(typeof envelope.error, "object");
-  assert.match(envelope.error.message, /Unknown command: draft/i);
+  for (const command of legacyCommands) {
+    const result = runCanonicalCli(command.args);
+    assert.equal(result.status, CLI_EXIT_CODES.usageValidation);
+    assert.equal(result.stdout, "");
+
+    const envelope = parseSingleJsonLine(result.stderr, "stderr");
+    assertCommonEnvelopeFields(envelope, false, command.expectedCommand);
+    assert.equal(typeof envelope.error, "object");
+    assert.match(envelope.error.message, command.expectedMessage);
+  }
 });
 
 test("unknown command failures preserve the attempted command id", () => {

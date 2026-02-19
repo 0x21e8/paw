@@ -112,16 +112,19 @@ test("wrapper shims preserve no-arg usage parity with canonical CLI", () => {
   }
 });
 
-test("wrapper shims preserve legacy command parity with canonical CLI", () => {
-  const args = [
-    "draft",
-    "--text",
-    "allow transfers up to 1 ether to 0x1111111111111111111111111111111111111111",
+test("wrapper shims preserve unsupported command parity with canonical CLI", () => {
+  const unsupportedCommands = [
+    ["draft"],
+    ["policy", "activate"],
+    ["policy", "bind"],
   ];
-  const canonical = runCli(canonicalCliPath, args);
-  for (const wrapperCliPath of wrapperCliPaths) {
-    const wrapper = runCli(wrapperCliPath, args);
-    assertParity(canonical, wrapper, wrapperCliPath);
+
+  for (const args of unsupportedCommands) {
+    const canonical = runCli(canonicalCliPath, args);
+    for (const wrapperCliPath of wrapperCliPaths) {
+      const wrapper = runCli(wrapperCliPath, args);
+      assertParity(canonical, wrapper, wrapperCliPath);
+    }
   }
 });
 

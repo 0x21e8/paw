@@ -9,8 +9,8 @@ TypeScript SDK for the Agent Wallet ICP canister.
 - Invite URL parsing (`agentwallet://invite?...`) including canister inference
 - Local bootstrap config persistence (`<identityPath>.agent-wallet.json`) for subsequent runs
 - Typed canister client with Candid option/variant normalization
-- x402 payment orchestration (`fetchWithPayment`)
-- EVM intent helpers (`transfer`, `approve`, `contractCall`)
+- Agent-first x402 orchestration (`fetchWithPayment`)
+- Agent-first send flow (`submit_request`) and native/token intent helpers
 - Raw transaction helpers (`buildSignedEvmTransaction`, `executeRequest`)
 - Optional MCP adapter (`createMcpToolServer`)
 - Reusable skill bundle in `./skill`
@@ -63,6 +63,22 @@ const execution = await wallet.executeRequest(
 
 console.log(execution.broadcastTxHash);
 ```
+
+## CLI (agent-first)
+
+The SDK publishes one canonical agent-first CLI: `agent-wallet`.
+
+- `auth claim --invite ...` and `auth status`
+- `wallet show` and `wallet balance --chain-id ...`
+- `send --to ... --amount ... --chain-id ... --dedup-key ...`
+- `x402 pay <url> --dedup-key ...`
+- `request get|wait|resume`, `policy create|simulate|change-submit|change-decide`
+- `diag explain` and `diag reason`
+
+Out-of-scope for agent-facing CLI commands:
+- `approve`, `call`, `transfer`, `execute`, `draft`, `activate`, `bind`
+
+Run the binary via the package install path or via the thin wrapper scripts under `skills/agent-wallet`.
 
 ## Skill
 

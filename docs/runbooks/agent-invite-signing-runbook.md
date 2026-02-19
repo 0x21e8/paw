@@ -1,6 +1,6 @@
-# Agent Invite + Signing Runbook
+# Agent Invite + Signing Runbook (agent-first CLI)
 
-This runbook documents the working flow to onboard an agent via invite and submit a transaction request for signing/approval.
+This runbook documents the working flow to onboard an agent via invite and submit a governed transaction request using the agent-first CLI.
 
 ## What Was Fixed
 
@@ -24,7 +24,7 @@ This runbook documents the working flow to onboard an agent via invite and submi
   - `service::guards::tests::ensure_active_wallet_submitter_rejects_inactive_agent`
 - Full `cargo test` passes after changes.
 
-## Mainnet Invite Flow
+## Mainnet Invite Flow (agent-first)
 
 1. Set environment.
 
@@ -36,65 +36,59 @@ export AGENT_WALLET_IDENTITY_PATH='./agent-identity.json'
 2. Claim invite and resolve wallet.
 
 ```bash
-node skills/agent-wallet/agent-wallet-cli.mjs info
+agent-wallet auth claim --invite "$AGENT_WALLET_INVITE_URL"
+agent-wallet auth status
+agent-wallet wallet show
 ```
 
-Expected output includes:
+Expected output includes canonical success envelope values:
 - `principal`
 - `walletId`
 - `evmAddress`
+- `chainId`
 
-## Submit Transaction Request (Current Reliable Path)
+## Submit Transaction Request (Primary Path)
 
-At the time of this runbook, the CLI `transfer` helper may fail on this backend because it submits method `evm_transfer`, while preflight expects `eth_sendTransaction`.
-
-Use direct actor submission with canonical intent shape:
+Use the `send` command (primary v1 transfer path) with deterministic `dedupKey` and optional `--wait-for-approval` for synchronous completion.
 
 ```bash
-node --input-type=module <<'EOF'
-import fs from 'node:fs/promises';
-import { HttpAgent, Actor } from '@icp-sdk/core/agent';
-import { Ed25519KeyIdentity } from '@icp-sdk/core/identity';
-import { idlFactory } from './agent-wallet-sdk/dist/src/generated/declarations/agent-wallet.did.js';
+DEDUPE_KEY="agent-signing-$(date +%s)"
+REQUEST_PAYLOAD='{"to":"0x1111111111111111111111111111111111111111","chainId":"8453","amount":"1"}'
 
-const canisterId = 'u72sn-7aaaa-aaaab-qadkq-cai';
-const host = 'https://icp-api.io';
-const walletId = 'wlt-00000000000000000001';
-const dedup = `agent-signing-${Date.now()}`;
-
-const identity = Ed25519KeyIdentity.fromJSON(await fs.readFile('./agent-identity.json', 'utf8'));
-const agent = HttpAgent.createSync({ host, identity });
-const actor = Actor.createActor(idlFactory, { agent, canisterId });
-
-const result = await actor.submit_agent_wallet_request({
-  wallet_id: walletId,
-  explanation: 'Agent signing request',
-  dedup_key: [dedup],
-  intent: {
-    method: 'eth_sendTransaction',
-    chain_id: 8453n,
-    evm: {
-      Transfer: {
-        to: '0x1111111111111111111111111111111111111111',
-        token: ['0x833589fcd6edb6e08f4c7c32d4f71b54bda02913'],
-        amount: '1',
-      },
-    },
-  },
-});
-
-console.log(JSON.stringify(result, (_k, v) => (typeof v === 'bigint' ? v.toString() : v), 2));
-EOF
+agent-wallet send \
+  --dedup-key "$DEDUPE_KEY" \
+  --to "0x1111111111111111111111111111111111111111" \
+  --chain-id 8453 \
+  --amount 1 \
+  --token "0x0000000000000000000000000000000000000000" \
+  --wait-for-approval
 ```
 
-### Important Input Rules
+3. Recover request state and continue if needed.
+
+```bash
+agent-wallet request get --request-id <requestId>
+agent-wallet request resume --request-id <requestId> --trace-id "$DEDUPE_KEY"
+```
+
+### Input and Safety Rules
 
 - Addresses must be lowercase hex with `0x` prefix.
 - Uppercase hex in `to` or `token` is rejected with `preflight_invalid_to`.
+- `send` and `x402 pay` are fail-closed when required dedup/trace constraints are missing.
 - For default policy behavior, expect:
   - `status = PendingApproval`
   - `policy_decision = Escalate`
   - `reason_code = policy_default_owner_approval`
+
+### X402 Payment (Optional Alternate Payment Flow)
+
+Use `x402 pay <url> --dedup-key ...` for paid resource flows that include buyer-side payment.
+
+```bash
+agent-wallet x402 pay https://example.com/paid-endpoint \
+  --dedup-key "$DEDUPE_KEY"
+```
 
 ## Common Errors and Meaning
 

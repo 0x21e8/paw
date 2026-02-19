@@ -190,6 +190,24 @@ function parseCommaSeparatedList(value) {
     .filter(Boolean);
 }
 
+function parsePolicyChangeDecision(value, flagName) {
+  if (!value) {
+    return undefined;
+  }
+
+  const normalized = String(value).toLowerCase();
+  if (normalized === "approve") {
+    return "Approve";
+  }
+  if (normalized === "reject") {
+    return "Reject";
+  }
+
+  throw new Error(
+    `Invalid ${flagName}: expected one of 'approve' or 'reject'`,
+  );
+}
+
 function parseLongOptionToken(token) {
   const optionToken = token.slice(2);
   const equalIndex = optionToken.indexOf("=");
@@ -613,6 +631,19 @@ function parsePolicyIdsInput(input, options = {}) {
   return raw;
 }
 
+function parsePolicyDecisionInput(value) {
+  if (!value) {
+    throw new Error("change-decide requires --change-id and --decision");
+  }
+
+  const decision = parsePolicyChangeDecision(value, "--decision");
+  if (!decision) {
+    throw new Error("change-decide requires --decision");
+  }
+
+  return decision;
+}
+
 function parseJsonPayload(input, label) {
   if (!input) {
     throw new Error(`${label} is required`);
@@ -785,6 +816,22 @@ function resolveCommandId(rawCommand, rawSubcommand) {
     return "tx";
   }
 
+  if (rawCommand === "policy") {
+    if (rawSubcommand === "create") {
+      return "policy.create";
+    }
+    if (rawSubcommand === "simulate") {
+      return "policy.simulate";
+    }
+    if (rawSubcommand === "change-submit") {
+      return "policy.change-submit";
+    }
+    if (rawSubcommand === "change-decide") {
+      return "policy.change-decide";
+    }
+    return "policy";
+  }
+
   const commandMap = {
     transfer: "send.transfer",
     approve: "send.approve",
@@ -792,8 +839,6 @@ function resolveCommandId(rawCommand, rawSubcommand) {
     "sign-tx": "tx.sign",
     "send-raw": "tx.send-raw",
     info: "wallet.show",
-    create: "policy.create",
-    simulate: "policy.simulate",
   };
 
   return commandMap[rawCommand] ?? rawCommand;
@@ -2424,7 +2469,7 @@ async function runCreatePolicy(policyClient, argv) {
   });
 
   if (!values["owner-id"] || !values.spec) {
-    throw new Error("create requires --owner-id and --spec");
+    throw new Error("policy create requires --owner-id and --spec");
   }
 
   const spec = parseJsonPayload(values.spec, "--spec");
@@ -2448,7 +2493,7 @@ async function runSimulatePolicy(policyClient, argv) {
   });
 
   if (!values.method || !values.intent) {
-    throw new Error("simulate requires --method and --intent");
+    throw new Error("policy simulate requires --method and --intent");
   }
 
   const policyIds = parsePolicyIdsInput(values["policy-ids"]);
@@ -2463,6 +2508,60 @@ async function runSimulatePolicy(policyClient, argv) {
   return result;
 }
 
+async function runPolicyChangeSubmit(policyClient, argv) {
+  const { values } = parseArgs({
+    args: argv,
+    options: {
+      "policy-id": { type: "string" },
+      "base-version": { type: "string" },
+      "proposed-spec": { type: "string" },
+      explanation: { type: "string" },
+    },
+  });
+
+  if (
+    !values["policy-id"] ||
+    !values["base-version"] ||
+    !values["proposed-spec"] ||
+    !values.explanation
+  ) {
+    throw new Error(
+      "policy change-submit requires --policy-id, --base-version, --proposed-spec, and --explanation",
+    );
+  }
+
+  const proposedSpec = parseJsonPayload(values["proposed-spec"], "--proposed-spec");
+  const baseVersion = parsePositiveInteger(values["base-version"], "--base-version");
+
+  const result = await policyClient.submitPolicyChange({
+    policyId: values["policy-id"],
+    baseVersion,
+    proposedSpec,
+    explanation: values.explanation,
+  });
+
+  return result;
+}
+
+async function runPolicyChangeDecide(policyClient, argv) {
+  const { values } = parseArgs({
+    args: argv,
+    options: {
+      "change-id": { type: "string" },
+      decision: { type: "string" },
+    },
+  });
+
+  if (!values["change-id"] || !values.decision) {
+    throw new Error("policy change-decide requires --change-id and --decision");
+  }
+
+  const decision = parsePolicyDecisionInput(values.decision);
+  const result = await policyClient.approvePolicyChange(values["change-id"], decision);
+
+  return result;
+}
+
 export async function runCli(argv = process.argv.slice(2)) {
   const resolvedRuntime = await resolveCliRuntime(argv);
   return runCliWithRuntime(resolvedRuntime.commandArgv, resolvedRuntime.runtime);
@@ -2472,6 +2571,7 @@ const SUPPORTED_COMMANDS = new Set([
   "auth",
   "wallet",
   "x402",
+  "policy",
   "send",
   "transfer",
   "approve",
@@ -2481,8 +2581,6 @@ const SUPPORTED_COMMANDS = new Set([
   "send-raw",
   "request",
   "info",
-  "create",
-  "simulate",
 ]);
 
 export async function runCliWithRuntime(commandArgv, runtime, options = {}) {
@@ -2490,7 +2588,7 @@ export async function runCliWithRuntime(commandArgv, runtime, options = {}) {
   const args = commandArgv.slice(1);
   if (!command) {
     throw new Error(
-      "Usage: agent-wallet-cli.mjs <auth claim|auth status|wallet show|wallet balance|x402 pay|send|transfer|approve|call|tx submit-network|tx sign|tx send-raw|tx callback-hash|tx callback-finality|request list|get|wait|resume|info|simulate|create> [options]",
+      "Usage: agent-wallet-cli.mjs <auth claim|auth status|wallet show|wallet balance|x402 pay|policy create|policy simulate|policy change-submit|policy change-decide|send|transfer|approve|call|tx submit-network|tx sign|tx send-raw|tx callback-hash|tx callback-finality|request list|get|wait|resume|info> [options]",
     );
   }
 
@@ -2548,6 +2646,55 @@ export async function runCliWithRuntime(commandArgv, runtime, options = {}) {
     }
 
     throw new Error("wallet requires subcommand <show|balance>");
+  }
+
+  if (command === "policy") {
+    const policySubcommand = commandArgv[1];
+    const policyArgs = commandArgv.slice(2);
+
+    if (
+      ![
+        "create",
+        "simulate",
+        "change-submit",
+        "change-decide",
+      ].includes(policySubcommand)
+    ) {
+      throw new Error("Unknown command: policy");
+    }
+
+    const context = await loadCommandContext(command, runtime, {
+      loadSdk: options.loadSdk,
+    });
+    const { policyClient } = context;
+
+    if (policySubcommand === "create") {
+      return {
+        command: resolveCommandId(command, policySubcommand),
+        result: await runCreatePolicy(policyClient, policyArgs),
+      };
+    }
+
+    if (policySubcommand === "simulate") {
+      return {
+        command: resolveCommandId(command, policySubcommand),
+        result: await runSimulatePolicy(policyClient, policyArgs),
+      };
+    }
+
+    if (policySubcommand === "change-submit") {
+      return {
+        command: resolveCommandId(command, policySubcommand),
+        result: await runPolicyChangeSubmit(policyClient, policyArgs),
+      };
+    }
+
+    if (policySubcommand === "change-decide") {
+      return {
+        command: resolveCommandId(command, policySubcommand),
+        result: await runPolicyChangeDecide(policyClient, policyArgs),
+      };
+    }
   }
 
   if (command === "x402") {
@@ -2678,7 +2825,6 @@ export async function runCliWithRuntime(commandArgv, runtime, options = {}) {
     loadSdk: options.loadSdk,
   });
   const { wallet } = context;
-  const policyClient = context.policyClient;
 
   if (command === "transfer") {
     return {
@@ -2719,20 +2865,6 @@ export async function runCliWithRuntime(commandArgv, runtime, options = {}) {
     return {
       command: resolveCommandId(command),
       result: await runInfo(wallet),
-    };
-  }
-
-  if (command === "create") {
-    return {
-      command: resolveCommandId(command),
-      result: await runCreatePolicy(policyClient, args),
-    };
-  }
-
-  if (command === "simulate") {
-    return {
-      command: resolveCommandId(command),
-      result: await runSimulatePolicy(policyClient, args),
     };
   }
 

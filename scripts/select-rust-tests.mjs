@@ -50,7 +50,7 @@ const rustImpact = effectiveChangedFiles.some((file) =>
   /^(src|tests)\/.*\.rs$/.test(file) ||
   file === "Cargo.toml" ||
   file === "Cargo.lock" ||
-  file === "agent-wallet.did" ||
+  file === "paw.did" ||
   file === "scripts/generate-candid.sh"
 );
 

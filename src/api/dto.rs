@@ -91,7 +91,7 @@ pub struct ListUserSignupInviteCodesResponse {
 }
 
 #[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-pub struct SubmitAgentWalletRequestInput {
+pub struct SubmitPawRequestInput {
     pub wallet_id: String,
     pub intent: RequestIntent,
     pub explanation: String,
@@ -99,7 +99,7 @@ pub struct SubmitAgentWalletRequestInput {
 }
 
 #[derive(CandidType, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-pub struct SubmitAgentWalletRequestResponse {
+pub struct SubmitPawRequestResponse {
     pub request_id: String,
     pub status: RequestStatus,
     pub policy_decision: PolicyDecision,

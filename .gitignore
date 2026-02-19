@@ -10,7 +10,8 @@
 # environment variables
 .env
 agent-identity.json
-agent-identity.json.agent-wallet.json
+agent-identity.json.paw.json
+agent-identity*
 
 # rust
 target/
@@ -30,9 +31,9 @@ frontend/node_modules/
 frontend/dist/
 frontend/src/backend/api/
 
-# agent-wallet sdk
-agent-wallet-sdk/node_modules/
-agent-wallet-sdk/dist/
+# paw sdk
+paw-sdk/node_modules/
+paw-sdk/dist/
 
 # Logs
 logs
@@ -61,5 +62,7 @@ mutants.out/
 # tasks.json
 # tasks/ 
 
+# Design documents
+docs/design/
 # Taskmaster artifacts
 .taskmaster/

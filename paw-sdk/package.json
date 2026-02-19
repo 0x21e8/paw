@@ -1,0 +1,37 @@
+{
+  "name": "@paw/sdk",
+  "version": "0.1.0",
+  "description": "TypeScript SDK for the PAW ICP canister",
+  "type": "module",
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "default": "./dist/src/index.js"
+    },
+    "./cli": {
+      "default": "./dist/src/paw-cli.js"
+    },
+    "./mcp": {
+      "types": "./dist/src/adapters/mcp.d.ts",
+      "default": "./dist/src/adapters/mcp.js"
+    }
+  },
+  "bin": {
+    "paw": "./dist/src/paw-cli.js"
+  },
+  "files": [
+    "dist",
+    "skill"
+  ],
+  "scripts": {
+    "check:node": "bash ../scripts/run-with-node.sh true",
+    "build": "bash ../scripts/run-with-node.sh tsc -p tsconfig.json",
+    "prepack": "npm run build",
+    "test": "bash ../scripts/run-with-node.sh sh -c 'tsc -p tsconfig.json && node --test test/*.test.mjs'"
+  },
+  "engines": {
+    "node": "^20.19.0 || >=22.12.0"
+  }
+}

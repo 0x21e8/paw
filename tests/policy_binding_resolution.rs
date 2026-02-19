@@ -1,7 +1,7 @@
 mod support;
 
 use backend::api::dto::{
-    ApiResult, CreateAgentInput, CreateAgentResponse, SubmitAgentWalletRequestInput,
+    ApiResult, CreateAgentInput, CreateAgentResponse, SubmitPawRequestInput,
     SubmitX402PaymentRequestInput, UpdatePolicyLifecycleInput,
 };
 use backend::domain::approval::ApprovalDecision;
@@ -24,20 +24,15 @@ fn unbound_agent_defaults_to_owner_approval() {
     let (pic, canister_id) = setup_canister(vec![configured_approver], controller);
 
     let _agent = register_agent(&pic, canister_id, controller, agent_principal);
-    let wallet = register_user_and_create_wallet(
-        &pic,
-        canister_id,
-        agent_principal,
-        agent_principal,
-        "agent-wallet",
-    );
+    let wallet =
+        register_user_and_create_wallet(&pic, canister_id, agent_principal, agent_principal, "paw");
 
-    let submit: ApiResult<backend::api::dto::SubmitAgentWalletRequestResponse> = update_call(
+    let submit: ApiResult<backend::api::dto::SubmitPawRequestResponse> = update_call(
         &pic,
         canister_id,
         agent_principal,
-        "submit_agent_wallet_request",
-        encode_one(SubmitAgentWalletRequestInput {
+        "submit_paw_request",
+        encode_one(SubmitPawRequestInput {
             wallet_id: wallet.wallet_id.clone(),
             intent: transfer_intent(10, "0x1111111111111111111111111111111111111111"),
             explanation: "unbound should fail".to_string(),
@@ -93,15 +88,10 @@ fn unbound_x402_request_defaults_to_owner_approval() {
     let (pic, canister_id) = setup_canister(vec![configured_approver], controller);
 
     let _agent = register_agent(&pic, canister_id, controller, agent_principal);
-    let wallet = register_user_and_create_wallet(
-        &pic,
-        canister_id,
-        agent_principal,
-        agent_principal,
-        "agent-wallet",
-    );
+    let wallet =
+        register_user_and_create_wallet(&pic, canister_id, agent_principal, agent_principal, "paw");
 
-    let submit: ApiResult<backend::api::dto::SubmitAgentWalletRequestResponse> = update_call(
+    let submit: ApiResult<backend::api::dto::SubmitPawRequestResponse> = update_call(
         &pic,
         canister_id,
         agent_principal,
@@ -178,13 +168,8 @@ fn multi_policy_ordering_evaluates_in_binding_order() {
     );
 
     let _agent = register_agent(&pic, canister_id, controller, agent_principal);
-    let wallet = register_user_and_create_wallet(
-        &pic,
-        canister_id,
-        agent_principal,
-        agent_principal,
-        "agent-wallet",
-    );
+    let wallet =
+        register_user_and_create_wallet(&pic, canister_id, agent_principal, agent_principal, "paw");
     let _binding = bind_wallet_policy(
         &pic,
         canister_id,
@@ -193,12 +178,12 @@ fn multi_policy_ordering_evaluates_in_binding_order() {
         vec![allow_policy.clone(), deny_policy.clone()],
     );
 
-    let submit: ApiResult<backend::api::dto::SubmitAgentWalletRequestResponse> = update_call(
+    let submit: ApiResult<backend::api::dto::SubmitPawRequestResponse> = update_call(
         &pic,
         canister_id,
         agent_principal,
-        "submit_agent_wallet_request",
-        encode_one(SubmitAgentWalletRequestInput {
+        "submit_paw_request",
+        encode_one(SubmitPawRequestInput {
             wallet_id: wallet.wallet_id,
             intent: transfer_intent(20, "0x9999999999999999999999999999999999999999"),
             explanation: "deny should win".to_string(),
@@ -234,13 +219,8 @@ fn inactive_policy_cannot_be_bound_or_evaluated() {
         allow_transfer_spec(100, false),
     );
     let _agent = register_agent(&pic, canister_id, controller, agent_principal);
-    let wallet = register_user_and_create_wallet(
-        &pic,
-        canister_id,
-        agent_principal,
-        agent_principal,
-        "agent-wallet",
-    );
+    let wallet =
+        register_user_and_create_wallet(&pic, canister_id, agent_principal, agent_principal, "paw");
 
     let _: ApiResult<backend::domain::policy::PolicyHead> = update_call(
         &pic,
@@ -300,12 +280,12 @@ fn inactive_policy_cannot_be_bound_or_evaluated() {
         .expect("deactivate input should encode"),
     );
 
-    let submit: ApiResult<backend::api::dto::SubmitAgentWalletRequestResponse> = update_call(
+    let submit: ApiResult<backend::api::dto::SubmitPawRequestResponse> = update_call(
         &pic,
         canister_id,
         agent_principal,
-        "submit_agent_wallet_request",
-        encode_one(SubmitAgentWalletRequestInput {
+        "submit_paw_request",
+        encode_one(SubmitPawRequestInput {
             wallet_id: wallet.wallet_id,
             intent: transfer_intent(10, "0x1111111111111111111111111111111111111111"),
             explanation: "inactive eval".to_string(),
@@ -347,13 +327,8 @@ fn legacy_agent_policy_binding_input_requires_explicit_wallet_binding() {
         .expect("create input should encode"),
     );
     let created = create.expect("agent creation should succeed");
-    let wallet = register_user_and_create_wallet(
-        &pic,
-        canister_id,
-        agent_principal,
-        agent_principal,
-        "agent-wallet",
-    );
+    let wallet =
+        register_user_and_create_wallet(&pic, canister_id, agent_principal, agent_principal, "paw");
 
     assert_eq!(
         created.agent.policy_binding, None,
@@ -392,12 +367,12 @@ fn legacy_agent_policy_binding_input_requires_explicit_wallet_binding() {
         vec![policy_id.clone()]
     );
 
-    let submit: ApiResult<backend::api::dto::SubmitAgentWalletRequestResponse> = update_call(
+    let submit: ApiResult<backend::api::dto::SubmitPawRequestResponse> = update_call(
         &pic,
         canister_id,
         agent_principal,
-        "submit_agent_wallet_request",
-        encode_one(SubmitAgentWalletRequestInput {
+        "submit_paw_request",
+        encode_one(SubmitPawRequestInput {
             wallet_id: wallet.wallet_id,
             intent: transfer_intent(10, "0x1111111111111111111111111111111111111111"),
             explanation: "legacy mapped".to_string(),

@@ -3,7 +3,7 @@
   "canisters": {
     "backend": {
       "type": "custom",
-      "candid": "agent-wallet.did",
+      "candid": "paw.did",
       "wasm": "target/wasm32-unknown-unknown/release/backend.wasm",
       "build": [
         "cargo build -p backend --target wasm32-unknown-unknown --release --manifest-path Cargo.toml"

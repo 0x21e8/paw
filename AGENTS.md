@@ -7,7 +7,7 @@
 - DO NOT edit tests to pass tests later on. If this is necessary communicate with the user.
 - Maintain extensive automated test coverage with both unit tests and integration tests for each implemented feature.
 - Use PocketIC for Internet Computer integration test execution.
-- Candid is generated from Rust canister code via `ic_cdk::export_candid!()` and extracted from the compiled Wasm using `./scripts/generate-candid.sh backend agent-wallet.did` (automatically run by `.githooks/pre-commit`); do not hand-edit `agent-wallet.did`.
+- Candid is generated from Rust canister code via `ic_cdk::export_candid!()` and extracted from the compiled Wasm using `./scripts/generate-candid.sh backend paw.did` (automatically run by `.githooks/pre-commit`); do not hand-edit `paw.did`.
 - We are still in the development phase without users, as such we don't care about backward compatbility and can reinstall the canister and wipe the stable memory.
 
 ## Documentation workflow

@@ -45,7 +45,7 @@ interface WalletContextType {
 const WalletContext = createContext<WalletContextType | null>(null);
 
 function walletStorageKey(principal: string): string {
-  return `agent-wallet:selected-wallet:${principal}`;
+  return `paw:selected-wallet:${principal}`;
 }
 
 function errorMessage(error: unknown): string {

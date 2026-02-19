@@ -6,7 +6,7 @@ declare module "*.css" {
 }
 
 // Generated Candid bindings (excluded from tsc, checked by Vite)
-declare module "*/declarations/agent_wallet.did" {
+declare module "*/declarations/paw.did" {
   export const idlFactory: import("@icp-sdk/core/agent").InterfaceFactory;
   export const canisterId: string;
   export type _SERVICE = Record<string, (...args: any[]) => Promise<any>>;

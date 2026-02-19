@@ -2,9 +2,7 @@ use std::time::Duration;
 
 mod support;
 
-use backend::api::dto::{
-    ApiResult, GetRequestResponse, PaginationInput, SubmitAgentWalletRequestInput,
-};
+use backend::api::dto::{ApiResult, GetRequestResponse, PaginationInput, SubmitPawRequestInput};
 use backend::config::RuntimeConfigInput;
 use backend::domain::policy::{
     AggregationRule, ConditionOperator, PolicyAction, PolicyCondition, PolicyRule, PolicySpec,
@@ -85,13 +83,8 @@ fn policy_binding_and_window_state_survive_upgrade() {
         policy_with_window(100),
     );
     let _agent = register_agent(&pic, canister_id, controller, agent_principal);
-    let wallet = register_user_and_create_wallet(
-        &pic,
-        canister_id,
-        agent_principal,
-        agent_principal,
-        "agent-wallet",
-    );
+    let wallet =
+        register_user_and_create_wallet(&pic, canister_id, agent_principal, agent_principal, "paw");
     let binding = bind_wallet_policy(
         &pic,
         canister_id,
@@ -100,12 +93,12 @@ fn policy_binding_and_window_state_survive_upgrade() {
         vec![policy_id.clone()],
     );
 
-    let first: ApiResult<backend::api::dto::SubmitAgentWalletRequestResponse> = update_call(
+    let first: ApiResult<backend::api::dto::SubmitPawRequestResponse> = update_call(
         &pic,
         canister_id,
         agent_principal,
-        "submit_agent_wallet_request",
-        encode_one(SubmitAgentWalletRequestInput {
+        "submit_paw_request",
+        encode_one(SubmitPawRequestInput {
             wallet_id: wallet.wallet_id.clone(),
             intent: transfer_intent(50, "0x1111111111111111111111111111111111111111"),
             explanation: "pre-upgrade".to_string(),
@@ -157,12 +150,12 @@ fn policy_binding_and_window_state_survive_upgrade() {
         binding.policy_ids
     );
 
-    let second: ApiResult<backend::api::dto::SubmitAgentWalletRequestResponse> = update_call(
+    let second: ApiResult<backend::api::dto::SubmitPawRequestResponse> = update_call(
         &pic,
         canister_id,
         agent_principal,
-        "submit_agent_wallet_request",
-        encode_one(SubmitAgentWalletRequestInput {
+        "submit_paw_request",
+        encode_one(SubmitPawRequestInput {
             wallet_id: wallet.wallet_id,
             intent: transfer_intent(60, "0x1111111111111111111111111111111111111111"),
             explanation: "post-upgrade".to_string(),
@@ -190,13 +183,8 @@ fn upgrade_decode_failure_preserves_state_and_allows_recovery_upgrade() {
         policy_with_window(1_000),
     );
     let _agent = register_agent(&pic, canister_id, controller, agent_principal);
-    let wallet = register_user_and_create_wallet(
-        &pic,
-        canister_id,
-        agent_principal,
-        agent_principal,
-        "agent-wallet",
-    );
+    let wallet =
+        register_user_and_create_wallet(&pic, canister_id, agent_principal, agent_principal, "paw");
     let binding = bind_wallet_policy(
         &pic,
         canister_id,
@@ -205,12 +193,12 @@ fn upgrade_decode_failure_preserves_state_and_allows_recovery_upgrade() {
         vec![policy_id.clone()],
     );
 
-    let first: ApiResult<backend::api::dto::SubmitAgentWalletRequestResponse> = update_call(
+    let first: ApiResult<backend::api::dto::SubmitPawRequestResponse> = update_call(
         &pic,
         canister_id,
         agent_principal,
-        "submit_agent_wallet_request",
-        encode_one(SubmitAgentWalletRequestInput {
+        "submit_paw_request",
+        encode_one(SubmitPawRequestInput {
             wallet_id: wallet.wallet_id.clone(),
             intent: transfer_intent(50, "0x1111111111111111111111111111111111111111"),
             explanation: "pre-decode-fail-upgrade".to_string(),

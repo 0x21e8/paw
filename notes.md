@@ -1,9 +1,0 @@
-- Show address and balance (incl. tokens). Do this in the frontend
-- Configure chain / Settings in UI
-- Policy builder
-- Policy simulation
-- Landing page
-- Docs
-- Logging
-- Observables
-- Benchmarks

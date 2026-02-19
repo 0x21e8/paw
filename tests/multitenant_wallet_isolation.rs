@@ -3,7 +3,7 @@ mod support;
 use backend::api::dto::{
     ApiResult, BuildSignedEvmTransactionInput, CreateWalletInput, CreateWalletResponse,
     GetRequestResponse, ListWalletRequestsResponse, PaginationInput, RegisterUserInput,
-    RegisterUserResponse, SubmitAgentWalletRequestInput, SubmitTxHashCallbackInput,
+    RegisterUserResponse, SubmitPawRequestInput, SubmitTxHashCallbackInput,
 };
 use backend::config::RuntimeConfigInput;
 use backend::domain::execution::BuildSignedEvmTransactionResponse;
@@ -108,12 +108,12 @@ fn same_user_can_submit_requests_from_two_wallets_distinctly() {
         vec![policy_id],
     );
 
-    let submitted_a: ApiResult<backend::api::dto::SubmitAgentWalletRequestResponse> = update_call(
+    let submitted_a: ApiResult<backend::api::dto::SubmitPawRequestResponse> = update_call(
         &pic,
         canister_id,
         owner,
-        "submit_agent_wallet_request",
-        encode_one(SubmitAgentWalletRequestInput {
+        "submit_paw_request",
+        encode_one(SubmitPawRequestInput {
             wallet_id: wallet_a.wallet_id.clone(),
             intent: transfer_intent(10, "0x1111111111111111111111111111111111111111"),
             explanation: "wallet-a request".to_string(),
@@ -124,12 +124,12 @@ fn same_user_can_submit_requests_from_two_wallets_distinctly() {
     let submitted_a = submitted_a.expect("wallet-a request should submit");
     assert_eq!(submitted_a.status, RequestStatus::Approved);
 
-    let submitted_b: ApiResult<backend::api::dto::SubmitAgentWalletRequestResponse> = update_call(
+    let submitted_b: ApiResult<backend::api::dto::SubmitPawRequestResponse> = update_call(
         &pic,
         canister_id,
         owner,
-        "submit_agent_wallet_request",
-        encode_one(SubmitAgentWalletRequestInput {
+        "submit_paw_request",
+        encode_one(SubmitPawRequestInput {
             wallet_id: wallet_b.wallet_id.clone(),
             intent: transfer_intent(12, "0x1111111111111111111111111111111111111111"),
             explanation: "wallet-b request".to_string(),
@@ -279,12 +279,12 @@ fn cross_tenant_request_actions_are_rejected_for_non_owner_even_if_they_own_anot
         "attacker should still own a distinct wallet"
     );
 
-    let submitted: ApiResult<backend::api::dto::SubmitAgentWalletRequestResponse> = update_call(
+    let submitted: ApiResult<backend::api::dto::SubmitPawRequestResponse> = update_call(
         &pic,
         canister_id,
         owner,
-        "submit_agent_wallet_request",
-        encode_one(SubmitAgentWalletRequestInput {
+        "submit_paw_request",
+        encode_one(SubmitPawRequestInput {
             wallet_id: owner_wallet.wallet_id.clone(),
             intent: transfer_intent(10, "0x1111111111111111111111111111111111111111"),
             explanation: "owner request".to_string(),
@@ -423,20 +423,19 @@ fn wallet_scoped_dedup_and_rate_limit_isolation() {
         vec![policy_id],
     );
 
-    let wallet_a_first: ApiResult<backend::api::dto::SubmitAgentWalletRequestResponse> =
-        update_call(
-            &pic,
-            canister_id,
-            owner,
-            "submit_agent_wallet_request",
-            encode_one(SubmitAgentWalletRequestInput {
-                wallet_id: wallet_a.wallet_id.clone(),
-                intent: transfer_intent(10, "0x1111111111111111111111111111111111111111"),
-                explanation: "wallet-a first".to_string(),
-                dedup_key: Some("shared-dedup".to_string()),
-            })
-            .expect("submit input should encode"),
-        );
+    let wallet_a_first: ApiResult<backend::api::dto::SubmitPawRequestResponse> = update_call(
+        &pic,
+        canister_id,
+        owner,
+        "submit_paw_request",
+        encode_one(SubmitPawRequestInput {
+            wallet_id: wallet_a.wallet_id.clone(),
+            intent: transfer_intent(10, "0x1111111111111111111111111111111111111111"),
+            explanation: "wallet-a first".to_string(),
+            dedup_key: Some("shared-dedup".to_string()),
+        })
+        .expect("submit input should encode"),
+    );
     assert_eq!(
         wallet_a_first
             .expect("wallet-a first request should pass")
@@ -444,20 +443,19 @@ fn wallet_scoped_dedup_and_rate_limit_isolation() {
         RequestStatus::Approved
     );
 
-    let wallet_a_duplicate: ApiResult<backend::api::dto::SubmitAgentWalletRequestResponse> =
-        update_call(
-            &pic,
-            canister_id,
-            owner,
-            "submit_agent_wallet_request",
-            encode_one(SubmitAgentWalletRequestInput {
-                wallet_id: wallet_a.wallet_id.clone(),
-                intent: transfer_intent(11, "0x1111111111111111111111111111111111111111"),
-                explanation: "wallet-a duplicate dedup".to_string(),
-                dedup_key: Some("shared-dedup".to_string()),
-            })
-            .expect("submit input should encode"),
-        );
+    let wallet_a_duplicate: ApiResult<backend::api::dto::SubmitPawRequestResponse> = update_call(
+        &pic,
+        canister_id,
+        owner,
+        "submit_paw_request",
+        encode_one(SubmitPawRequestInput {
+            wallet_id: wallet_a.wallet_id.clone(),
+            intent: transfer_intent(11, "0x1111111111111111111111111111111111111111"),
+            explanation: "wallet-a duplicate dedup".to_string(),
+            dedup_key: Some("shared-dedup".to_string()),
+        })
+        .expect("submit input should encode"),
+    );
     assert_eq!(
         wallet_a_duplicate
             .expect_err("duplicate dedup key in same wallet should fail")
@@ -465,20 +463,19 @@ fn wallet_scoped_dedup_and_rate_limit_isolation() {
         "duplicate_dedup_key"
     );
 
-    let wallet_a_rate_limited: ApiResult<backend::api::dto::SubmitAgentWalletRequestResponse> =
-        update_call(
-            &pic,
-            canister_id,
-            owner,
-            "submit_agent_wallet_request",
-            encode_one(SubmitAgentWalletRequestInput {
-                wallet_id: wallet_a.wallet_id.clone(),
-                intent: transfer_intent(12, "0x1111111111111111111111111111111111111111"),
-                explanation: "wallet-a second unique request".to_string(),
-                dedup_key: Some("wallet-a-rate-limit".to_string()),
-            })
-            .expect("submit input should encode"),
-        );
+    let wallet_a_rate_limited: ApiResult<backend::api::dto::SubmitPawRequestResponse> = update_call(
+        &pic,
+        canister_id,
+        owner,
+        "submit_paw_request",
+        encode_one(SubmitPawRequestInput {
+            wallet_id: wallet_a.wallet_id.clone(),
+            intent: transfer_intent(12, "0x1111111111111111111111111111111111111111"),
+            explanation: "wallet-a second unique request".to_string(),
+            dedup_key: Some("wallet-a-rate-limit".to_string()),
+        })
+        .expect("submit input should encode"),
+    );
     assert_eq!(
         wallet_a_rate_limited
             .expect_err("wallet-a should hit minute rate limit")
@@ -486,20 +483,19 @@ fn wallet_scoped_dedup_and_rate_limit_isolation() {
         "agent_usage_limit_exceeded::rate_per_minute"
     );
 
-    let wallet_b_first: ApiResult<backend::api::dto::SubmitAgentWalletRequestResponse> =
-        update_call(
-            &pic,
-            canister_id,
-            owner,
-            "submit_agent_wallet_request",
-            encode_one(SubmitAgentWalletRequestInput {
-                wallet_id: wallet_b.wallet_id.clone(),
-                intent: transfer_intent(13, "0x1111111111111111111111111111111111111111"),
-                explanation: "wallet-b first".to_string(),
-                dedup_key: Some("shared-dedup".to_string()),
-            })
-            .expect("submit input should encode"),
-        );
+    let wallet_b_first: ApiResult<backend::api::dto::SubmitPawRequestResponse> = update_call(
+        &pic,
+        canister_id,
+        owner,
+        "submit_paw_request",
+        encode_one(SubmitPawRequestInput {
+            wallet_id: wallet_b.wallet_id.clone(),
+            intent: transfer_intent(13, "0x1111111111111111111111111111111111111111"),
+            explanation: "wallet-b first".to_string(),
+            dedup_key: Some("shared-dedup".to_string()),
+        })
+        .expect("submit input should encode"),
+    );
     assert_eq!(
         wallet_b_first
             .expect("wallet-b should not be throttled by wallet-a usage")
@@ -621,12 +617,12 @@ fn list_wallet_requests_is_wallet_scoped_and_owner_or_bound_agent_enforced() {
         vec![policy_id],
     );
 
-    let submitted_a: ApiResult<backend::api::dto::SubmitAgentWalletRequestResponse> = update_call(
+    let submitted_a: ApiResult<backend::api::dto::SubmitPawRequestResponse> = update_call(
         &pic,
         canister_id,
         owner,
-        "submit_agent_wallet_request",
-        encode_one(SubmitAgentWalletRequestInput {
+        "submit_paw_request",
+        encode_one(SubmitPawRequestInput {
             wallet_id: wallet_a.wallet_id.clone(),
             intent: transfer_intent(10, "0x1111111111111111111111111111111111111111"),
             explanation: "wallet-a request".to_string(),
@@ -636,12 +632,12 @@ fn list_wallet_requests_is_wallet_scoped_and_owner_or_bound_agent_enforced() {
     );
     let submitted_a = submitted_a.expect("wallet-a request should succeed");
 
-    let submitted_b: ApiResult<backend::api::dto::SubmitAgentWalletRequestResponse> = update_call(
+    let submitted_b: ApiResult<backend::api::dto::SubmitPawRequestResponse> = update_call(
         &pic,
         canister_id,
         owner,
-        "submit_agent_wallet_request",
-        encode_one(SubmitAgentWalletRequestInput {
+        "submit_paw_request",
+        encode_one(SubmitPawRequestInput {
             wallet_id: wallet_b.wallet_id.clone(),
             intent: transfer_intent(11, "0x1111111111111111111111111111111111111111"),
             explanation: "wallet-b request".to_string(),
@@ -752,12 +748,12 @@ fn list_wallet_requests_supports_pagination_for_recovery_resume() {
     let wallet = create_wallet(&pic, canister_id, owner, wallet_agent, "wallet-list");
     let _binding = bind_wallet_policy(&pic, canister_id, owner, &wallet.wallet_id, vec![policy_id]);
 
-    let first: ApiResult<backend::api::dto::SubmitAgentWalletRequestResponse> = update_call(
+    let first: ApiResult<backend::api::dto::SubmitPawRequestResponse> = update_call(
         &pic,
         canister_id,
         owner,
-        "submit_agent_wallet_request",
-        encode_one(SubmitAgentWalletRequestInput {
+        "submit_paw_request",
+        encode_one(SubmitPawRequestInput {
             wallet_id: wallet.wallet_id.clone(),
             intent: transfer_intent(12, "0x1111111111111111111111111111111111111111"),
             explanation: "wallet list recovery one".to_string(),
@@ -767,12 +763,12 @@ fn list_wallet_requests_supports_pagination_for_recovery_resume() {
     );
     let first = first.expect("first recovery request should pass");
 
-    let second: ApiResult<backend::api::dto::SubmitAgentWalletRequestResponse> = update_call(
+    let second: ApiResult<backend::api::dto::SubmitPawRequestResponse> = update_call(
         &pic,
         canister_id,
         owner,
-        "submit_agent_wallet_request",
-        encode_one(SubmitAgentWalletRequestInput {
+        "submit_paw_request",
+        encode_one(SubmitPawRequestInput {
             wallet_id: wallet.wallet_id.clone(),
             intent: transfer_intent(13, "0x1111111111111111111111111111111111111111"),
             explanation: "wallet list recovery two".to_string(),
@@ -886,12 +882,12 @@ fn get_request_returns_paginated_audit_events_for_recovery_resume() {
     let wallet = create_wallet(&pic, canister_id, owner, wallet_agent, "wallet-request-get");
     let _binding = bind_wallet_policy(&pic, canister_id, owner, &wallet.wallet_id, vec![policy_id]);
 
-    let submitted: ApiResult<backend::api::dto::SubmitAgentWalletRequestResponse> = update_call(
+    let submitted: ApiResult<backend::api::dto::SubmitPawRequestResponse> = update_call(
         &pic,
         canister_id,
         owner,
-        "submit_agent_wallet_request",
-        encode_one(SubmitAgentWalletRequestInput {
+        "submit_paw_request",
+        encode_one(SubmitPawRequestInput {
             wallet_id: wallet.wallet_id.clone(),
             intent: transfer_intent(12, "0x1111111111111111111111111111111111111111"),
             explanation: "wallet request get page".to_string(),

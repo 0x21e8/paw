@@ -8,9 +8,9 @@ fi
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
-required_major="${AGENT_WALLET_NODE_MAJOR:-20}"
-required_minor="${AGENT_WALLET_NODE_MINOR:-19}"
-required_patch="${AGENT_WALLET_NODE_PATCH:-0}"
+required_major="${PAW_NODE_MAJOR:-20}"
+required_minor="${PAW_NODE_MINOR:-19}"
+required_patch="${PAW_NODE_PATCH:-0}"
 
 nvm_dir="${NVM_DIR:-${HOME}/.nvm}"
 if [[ -f "${PROJECT_ROOT}/.nvmrc" ]]; then

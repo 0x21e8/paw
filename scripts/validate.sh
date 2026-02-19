@@ -20,7 +20,7 @@ Options:
   --run-ignored-e2e    Include ignored e2e_x402_real_http test in full/release
 
 Environment:
-  AGENT_WALLET_STRICT_OPTIONAL_TOOLS=1  Fail if optional tools are missing
+  PAW_STRICT_OPTIONAL_TOOLS=1  Fail if optional tools are missing
 EOF
   exit 1
 fi
@@ -31,7 +31,7 @@ shift
 staged="false"
 working_tree="false"
 run_ignored_e2e="false"
-strict_optional_tools="${AGENT_WALLET_STRICT_OPTIONAL_TOOLS:-0}"
+strict_optional_tools="${PAW_STRICT_OPTIONAL_TOOLS:-0}"
 pocket_ic_server_pid=""
 pocket_ic_server_port_file=""
 pocket_ic_server_log_file=""
@@ -114,11 +114,11 @@ resolve_pocket_ic_bin() {
 }
 
 start_shared_pocket_ic_server() {
-  if [[ -n "${AGENT_WALLET_POCKET_IC_SERVER_URL:-}" ]]; then
+  if [[ -n "${PAW_POCKET_IC_SERVER_URL:-}" ]]; then
     return 0
   fi
   if [[ -n "${POCKET_IC_SERVER_URL:-}" ]]; then
-    export AGENT_WALLET_POCKET_IC_SERVER_URL="${POCKET_IC_SERVER_URL}"
+    export PAW_POCKET_IC_SERVER_URL="${POCKET_IC_SERVER_URL}"
     return 0
   fi
   if [[ -n "${pocket_ic_server_pid}" ]]; then
@@ -136,11 +136,11 @@ start_shared_pocket_ic_server() {
     exit 1
   fi
 
-  local startup_timeout_secs="${AGENT_WALLET_POCKET_IC_BOOT_TIMEOUT_SECS:-20}"
-  local ttl_secs="${AGENT_WALLET_POCKET_IC_TTL_SECS:-300}"
-  pocket_ic_server_port_file="$(mktemp "${TMPDIR:-/tmp}/agent-wallet-pocket-ic-port.XXXXXX")"
+  local startup_timeout_secs="${PAW_POCKET_IC_BOOT_TIMEOUT_SECS:-20}"
+  local ttl_secs="${PAW_POCKET_IC_TTL_SECS:-300}"
+  pocket_ic_server_port_file="$(mktemp "${TMPDIR:-/tmp}/paw-pocket-ic-port.XXXXXX")"
   rm -f "${pocket_ic_server_port_file}"
-  pocket_ic_server_log_file="$(mktemp "${TMPDIR:-/tmp}/agent-wallet-pocket-ic-log.XXXXXX")"
+  pocket_ic_server_log_file="$(mktemp "${TMPDIR:-/tmp}/paw-pocket-ic-log.XXXXXX")"
 
   "${pocket_ic_bin}" \
     --port-file "${pocket_ic_server_port_file}" \
@@ -173,9 +173,9 @@ start_shared_pocket_ic_server() {
     exit 1
   fi
 
-  export AGENT_WALLET_POCKET_IC_SERVER_URL="http://127.0.0.1:${port}"
-  export POCKET_IC_SERVER_URL="${AGENT_WALLET_POCKET_IC_SERVER_URL}"
-  log "started shared PocketIC server at ${AGENT_WALLET_POCKET_IC_SERVER_URL}"
+  export PAW_POCKET_IC_SERVER_URL="http://127.0.0.1:${port}"
+  export POCKET_IC_SERVER_URL="${PAW_POCKET_IC_SERVER_URL}"
+  log "started shared PocketIC server at ${PAW_POCKET_IC_SERVER_URL}"
 }
 
 require_command() {
@@ -272,7 +272,7 @@ run_format_and_lint() {
 
 run_candid_generation() {
   log "generating candid from rust canister wasm"
-  ./scripts/generate-candid.sh backend agent-wallet.did
+  ./scripts/generate-candid.sh backend paw.did
 }
 
 run_frontend_tests() {
@@ -287,7 +287,7 @@ run_frontend_build() {
 
 run_sdk_tests() {
   log "running sdk tests"
-  npm --prefix agent-wallet-sdk test
+  npm --prefix paw-sdk test
 }
 
 run_script_tests() {
@@ -350,12 +350,12 @@ run_fast_mode() {
 
   for file in "${changed_files[@]}"; do
     case "${file}" in
-      src/*.rs|tests/*.rs|Cargo.toml|Cargo.lock|agent-wallet.did|scripts/generate-candid.sh)
+      src/*.rs|tests/*.rs|Cargo.toml|Cargo.lock|paw.did|scripts/generate-candid.sh)
         rust_changed="true"
         ;;
     esac
     case "${file}" in
-      agent-wallet-sdk/*)
+      paw-sdk/*)
         sdk_changed="true"
         ;;
     esac

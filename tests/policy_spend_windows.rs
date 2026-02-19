@@ -1,8 +1,8 @@
 mod support;
 
 use backend::api::dto::{
-    ApiResult, BuildSignedEvmTransactionInput, ControllerCancelRequestInput,
-    SubmitAgentWalletRequestInput, SubmitTxFinalityCallbackInput, SubmitTxHashCallbackInput,
+    ApiResult, BuildSignedEvmTransactionInput, ControllerCancelRequestInput, SubmitPawRequestInput,
+    SubmitTxFinalityCallbackInput, SubmitTxHashCallbackInput,
 };
 use backend::domain::execution::{BuildSignedEvmTransactionResponse, TxFinalityStatus};
 use backend::domain::policy::{
@@ -57,13 +57,8 @@ fn window_limit_blocks_then_releases_after_terminal_failure() {
         policy_with_window(100),
     );
     let _agent = register_agent(&pic, canister_id, controller, agent_principal);
-    let wallet = register_user_and_create_wallet(
-        &pic,
-        canister_id,
-        agent_principal,
-        agent_principal,
-        "agent-wallet",
-    );
+    let wallet =
+        register_user_and_create_wallet(&pic, canister_id, agent_principal, agent_principal, "paw");
     let _binding = bind_wallet_policy(
         &pic,
         canister_id,
@@ -72,12 +67,12 @@ fn window_limit_blocks_then_releases_after_terminal_failure() {
         vec![policy_id],
     );
 
-    let first: ApiResult<backend::api::dto::SubmitAgentWalletRequestResponse> = update_call(
+    let first: ApiResult<backend::api::dto::SubmitPawRequestResponse> = update_call(
         &pic,
         canister_id,
         agent_principal,
-        "submit_agent_wallet_request",
-        encode_one(SubmitAgentWalletRequestInput {
+        "submit_paw_request",
+        encode_one(SubmitPawRequestInput {
             wallet_id: wallet.wallet_id.clone(),
             intent: transfer_intent(70, "0x1111111111111111111111111111111111111111"),
             explanation: "first".to_string(),
@@ -88,12 +83,12 @@ fn window_limit_blocks_then_releases_after_terminal_failure() {
     let first = first.expect("first request should pass");
     assert_eq!(first.status, RequestStatus::Approved);
 
-    let second: ApiResult<backend::api::dto::SubmitAgentWalletRequestResponse> = update_call(
+    let second: ApiResult<backend::api::dto::SubmitPawRequestResponse> = update_call(
         &pic,
         canister_id,
         agent_principal,
-        "submit_agent_wallet_request",
-        encode_one(SubmitAgentWalletRequestInput {
+        "submit_paw_request",
+        encode_one(SubmitPawRequestInput {
             wallet_id: wallet.wallet_id.clone(),
             intent: transfer_intent(40, "0x1111111111111111111111111111111111111111"),
             explanation: "second".to_string(),
@@ -116,12 +111,12 @@ fn window_limit_blocks_then_releases_after_terminal_failure() {
         .expect("cancel input should encode"),
     );
 
-    let retry: ApiResult<backend::api::dto::SubmitAgentWalletRequestResponse> = update_call(
+    let retry: ApiResult<backend::api::dto::SubmitPawRequestResponse> = update_call(
         &pic,
         canister_id,
         agent_principal,
-        "submit_agent_wallet_request",
-        encode_one(SubmitAgentWalletRequestInput {
+        "submit_paw_request",
+        encode_one(SubmitPawRequestInput {
             wallet_id: wallet.wallet_id,
             intent: transfer_intent(40, "0x1111111111111111111111111111111111111111"),
             explanation: "retry".to_string(),
@@ -152,13 +147,8 @@ fn settled_amounts_remain_counted_within_window() {
         policy_with_window(100),
     );
     let _agent = register_agent(&pic, canister_id, controller, agent_principal);
-    let wallet = register_user_and_create_wallet(
-        &pic,
-        canister_id,
-        agent_principal,
-        agent_principal,
-        "agent-wallet",
-    );
+    let wallet =
+        register_user_and_create_wallet(&pic, canister_id, agent_principal, agent_principal, "paw");
     let _binding = bind_wallet_policy(
         &pic,
         canister_id,
@@ -167,12 +157,12 @@ fn settled_amounts_remain_counted_within_window() {
         vec![policy_id],
     );
 
-    let first: ApiResult<backend::api::dto::SubmitAgentWalletRequestResponse> = update_call(
+    let first: ApiResult<backend::api::dto::SubmitPawRequestResponse> = update_call(
         &pic,
         canister_id,
         agent_principal,
-        "submit_agent_wallet_request",
-        encode_one(SubmitAgentWalletRequestInput {
+        "submit_paw_request",
+        encode_one(SubmitPawRequestInput {
             wallet_id: wallet.wallet_id.clone(),
             intent: transfer_intent(70, "0x1111111111111111111111111111111111111111"),
             explanation: "first".to_string(),
@@ -224,12 +214,12 @@ fn settled_amounts_remain_counted_within_window() {
         .expect("finality input should encode"),
     );
 
-    let second: ApiResult<backend::api::dto::SubmitAgentWalletRequestResponse> = update_call(
+    let second: ApiResult<backend::api::dto::SubmitPawRequestResponse> = update_call(
         &pic,
         canister_id,
         agent_principal,
-        "submit_agent_wallet_request",
-        encode_one(SubmitAgentWalletRequestInput {
+        "submit_paw_request",
+        encode_one(SubmitPawRequestInput {
             wallet_id: wallet.wallet_id,
             intent: transfer_intent(40, "0x1111111111111111111111111111111111111111"),
             explanation: "second".to_string(),

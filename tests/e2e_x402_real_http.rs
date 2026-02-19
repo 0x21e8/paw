@@ -11,7 +11,7 @@ mod support;
 use backend::api::dto::{
     ApiResult, BuildX402PaymentHeaderInput, BuildX402PaymentHeaderResponse, CreatePolicyInput,
     CreatePolicyResponse, GetRequestResponse, ListWalletsResponse, PaginationInput,
-    SetWalletPolicyBindingInput, SubmitAgentWalletRequestResponse, SubmitX402PaymentRequestInput,
+    SetWalletPolicyBindingInput, SubmitPawRequestResponse, SubmitX402PaymentRequestInput,
     SubmitX402PaymentResultInput, X402CapabilityInput, X402PaymentResult,
 };
 use backend::config::{FacilitatorCapabilityEntryInput, RuntimeConfigInput};
@@ -235,7 +235,7 @@ impl E2eEnv {
             self.canister_id,
             self.agent,
             self.agent,
-            "agent-wallet",
+            "paw",
         );
         let _binding: ApiResult<WalletPolicyBinding> = update_call(
             &self.pic,
@@ -338,7 +338,7 @@ impl E2eEnv {
         payment_required_header: String,
         facilitator_url: &str,
         dedup_key: &str,
-    ) -> ApiResult<SubmitAgentWalletRequestResponse> {
+    ) -> ApiResult<SubmitPawRequestResponse> {
         update_call(
             &self.pic,
             self.canister_id,

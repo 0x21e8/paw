@@ -1,6 +1,6 @@
-# Agent Wallet (ICP, Rust)
+# PAW — Personal Agent Wallet
 
-`agent-wallet` is an Internet Computer canister that enforces policy-governed request execution for agent-driven EVM actions, including buyer-side x402 payment flows.
+`paw` is an Internet Computer canister that enforces policy-governed request execution for agent-driven EVM actions, including buyer-side x402 payment flows. Agent signing/spending requests need to be approved by a human per default, but authorization can be auto-approved using fine-grained policies. Signing is performed using the Internet Computer's threshold signatures, hence, key material is never exposed to the agent or a cloud provider.
 
 ## Current MVP Scope
 
@@ -20,7 +20,7 @@
 - `tests/*`: PocketIC integration tests for lifecycle, policy, and multitenant wallet isolation flows.
 - `frontend/src/*`: wallet-aware React UI with invite-gated signup and wallet-scoped request views.
 - `docs/design/*`: shaping/spec/implementation plans and review tasklists.
-- `docs/design/agent-invite-signing-runbook.md`: operator runbook for invite onboarding and transaction-signing request flow.
+- `docs/runbooks/agent-invite-signing-runbook.md`: operator runbook for invite onboarding and transaction-signing request flow.
 
 ## Tooling
 
@@ -28,19 +28,19 @@ This project uses `icp-cli` as the default canister toolchain.
 
 ## Agent CLI Distribution Policy
 
-- Production/autonomous agents must execute a preinstalled, pinned `agent-wallet` binary.
-  - Install: `npm install -g @agent-wallet/sdk@<exact-version>`
-  - Run: `agent-wallet ...`
+- Production/autonomous agents must execute a preinstalled, pinned `paw` binary.
+  - Install: `npm install -g @paw/sdk@<exact-version>`
+  - Run: `paw ...`
 - `npx` may be used only for dev/bootstrap and must be version-pinned.
-  - `npx -y @agent-wallet/sdk@<exact-version> agent-wallet ...`
-- Do not allow floating `npx @agent-wallet/sdk` without `@<exact-version>` in CI, scripts, or unattended agents.
-- CI/CI-like runners should use an explicit install step (or repository lockfile with deterministic resolution) and invoke `agent-wallet` by name from `PATH`.
+  - `npx -y @paw/sdk@<exact-version> paw ...`
+- Do not allow floating `npx @paw/sdk` without `@<exact-version>` in CI, scripts, or unattended agents.
+- CI/CI-like runners should use an explicit install step (or repository lockfile with deterministic resolution) and invoke `paw` by name from `PATH`.
 
 Example CI invocation pattern:
 
 ```bash
 npm ci
-npx -y @agent-wallet/sdk@$(node -p "require('./agent-wallet-sdk/package.json').version") agent-wallet --version
+npx -y @paw/sdk@$(node -p "require('./paw-sdk/package.json').version") paw --version
 ```
 
 ### Prerequisites
@@ -99,13 +99,13 @@ Validation modes:
 
 PocketIC stability note:
 - `scripts/validate.sh` starts one shared PocketIC server per run and reuses it across integration targets.
-- To force tests to use an already-running server, set `AGENT_WALLET_POCKET_IC_SERVER_URL` (or `POCKET_IC_SERVER_URL`) to `http://127.0.0.1:<port>`.
+- To force tests to use an already-running server, set `PAW_POCKET_IC_SERVER_URL` (or `POCKET_IC_SERVER_URL`) to `http://127.0.0.1:<port>`.
 
 Optional toggles:
 
-- `AGENT_WALLET_PRE_PUSH_MODE=release` to run the release gate during pre-push.
-- `AGENT_WALLET_PRE_PUSH_RUN_IGNORED_E2E=1` to include ignored real x402 e2e in pre-push.
-- `AGENT_WALLET_STRICT_OPTIONAL_TOOLS=1` to fail if optional local tools are missing.
+- `PAW_PRE_PUSH_MODE=release` to run the release gate during pre-push.
+- `PAW_PRE_PUSH_RUN_IGNORED_E2E=1` to include ignored real x402 e2e in pre-push.
+- `PAW_STRICT_OPTIONAL_TOOLS=1` to fail if optional local tools are missing.
 
 ## Local Speed and Quality Tooling
 
@@ -198,7 +198,7 @@ The Candid interface is exported from Rust (`ic_cdk::export_candid!()`) and extr
 Use:
 
 ```bash
-./scripts/generate-candid.sh backend agent-wallet.did
+./scripts/generate-candid.sh backend paw.did
 ```
 
-Do not hand-edit `agent-wallet.did`.
+Do not hand-edit `paw.did`.

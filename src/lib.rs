@@ -17,7 +17,7 @@ use crate::api::dto::{
     ListPolicyVersionsResponse, ListUserSignupInviteCodesResponse, ListWalletRequestsResponse,
     ListWalletsResponse, PaginationInput, PendingApprovalItem, RegisterUserInput,
     RegisterUserResponse, SetWalletPolicyBindingInput, SignupPolicyResponse,
-    SimulatePolicyDecisionInput, SubmitAgentWalletRequestInput, SubmitAgentWalletRequestResponse,
+    SimulatePolicyDecisionInput, SubmitPawRequestInput, SubmitPawRequestResponse,
     SubmitPolicyChangeInput, SubmitPolicyChangeResponse, SubmitTxFinalityCallbackInput,
     SubmitTxHashCallbackInput, SubmitX402PaymentRequestInput, SubmitX402PaymentResultInput,
     UpdatePolicyLifecycleInput, X402PaymentFailureSource, X402PaymentResult,
@@ -97,10 +97,8 @@ fn initialize_runtime(args: InitArgs) -> Result<(), String> {
 }
 
 #[ic_cdk::update]
-fn submit_agent_wallet_request(
-    input: SubmitAgentWalletRequestInput,
-) -> ApiResult<SubmitAgentWalletRequestResponse> {
-    submit_agent_wallet_request_internal(ic_cdk::api::msg_caller(), ic_cdk::api::time(), input)
+fn submit_paw_request(input: SubmitPawRequestInput) -> ApiResult<SubmitPawRequestResponse> {
+    submit_paw_request_internal(ic_cdk::api::msg_caller(), ic_cdk::api::time(), input)
 }
 
 #[ic_cdk::update]
@@ -137,7 +135,7 @@ fn submit_tx_finality_callback(input: SubmitTxFinalityCallbackInput) -> ApiResul
 #[ic_cdk::update]
 fn submit_x402_payment_request(
     input: SubmitX402PaymentRequestInput,
-) -> ApiResult<SubmitAgentWalletRequestResponse> {
+) -> ApiResult<SubmitPawRequestResponse> {
     submit_x402_payment_request_internal(ic_cdk::api::msg_caller(), ic_cdk::api::time(), input)
 }
 
@@ -467,9 +465,7 @@ struct RequestCreationInput {
     x402_payment: Option<X402PaymentContext>,
 }
 
-fn create_request_with_policy(
-    input: RequestCreationInput,
-) -> ApiResult<SubmitAgentWalletRequestResponse> {
+fn create_request_with_policy(input: RequestCreationInput) -> ApiResult<SubmitPawRequestResponse> {
     let runtime_config = store::runtime_config();
     let RequestCreationInput {
         caller,
@@ -614,7 +610,7 @@ fn create_request_with_policy(
         });
     }
 
-    Ok(SubmitAgentWalletRequestResponse {
+    Ok(SubmitPawRequestResponse {
         request_id,
         status: final_status,
         policy_decision,
@@ -622,14 +618,14 @@ fn create_request_with_policy(
     })
 }
 
-pub(crate) fn submit_agent_wallet_request_internal(
+pub(crate) fn submit_paw_request_internal(
     caller: Principal,
     timestamp_ns: u64,
-    input: SubmitAgentWalletRequestInput,
-) -> ApiResult<SubmitAgentWalletRequestResponse> {
+    input: SubmitPawRequestInput,
+) -> ApiResult<SubmitPawRequestResponse> {
     let runtime_config = store::runtime_config();
 
-    let SubmitAgentWalletRequestInput {
+    let SubmitPawRequestInput {
         wallet_id,
         intent,
         explanation,
@@ -669,7 +665,7 @@ pub(crate) fn submit_x402_payment_request_internal(
     caller: Principal,
     timestamp_ns: u64,
     input: SubmitX402PaymentRequestInput,
-) -> ApiResult<SubmitAgentWalletRequestResponse> {
+) -> ApiResult<SubmitPawRequestResponse> {
     let runtime_config = store::runtime_config();
 
     let SubmitX402PaymentRequestInput {
@@ -3887,12 +3883,11 @@ mod tests {
         ethereum_address_from_uncompressed_pubkey, get_signup_policy_internal,
         list_my_wallets_internal, list_pending_approvals_internal, map_policy_load_error,
         persist_signed_evm_transaction_if_still_approved, persist_x402_header_if_still_approved,
-        register_user_internal, set_wallet_policy_binding_internal,
-        submit_agent_wallet_request_internal, wallet_derivation_path, AgentStatus,
-        ClaimAgentInviteInput, ControllerCancelRequestInput, CreateAgentInput,
-        CreateAgentInviteInput, CreatePolicyInput, CreateUserSignupInviteCodeInput,
-        CreateWalletInput, InitArgs, RegisterUserInput, SetWalletPolicyBindingInput,
-        SignupInviteStatus, SubmitAgentWalletRequestInput,
+        register_user_internal, set_wallet_policy_binding_internal, submit_paw_request_internal,
+        wallet_derivation_path, AgentStatus, ClaimAgentInviteInput, ControllerCancelRequestInput,
+        CreateAgentInput, CreateAgentInviteInput, CreatePolicyInput,
+        CreateUserSignupInviteCodeInput, CreateWalletInput, InitArgs, RegisterUserInput,
+        SetWalletPolicyBindingInput, SignupInviteStatus, SubmitPawRequestInput,
     };
     use crate::config::{RuntimeConfig, RuntimeConfigInput};
     use crate::domain::agent::AgentWallet;
@@ -4755,10 +4750,10 @@ mod tests {
         linked_wallet.agent_principal = Some(wallet_agent);
         store::update_wallet(linked_wallet);
 
-        let err = submit_agent_wallet_request_internal(
+        let err = submit_paw_request_internal(
             attacker,
             15,
-            SubmitAgentWalletRequestInput {
+            SubmitPawRequestInput {
                 wallet_id: wallet.wallet.wallet_id,
                 intent: RequestIntent {
                     method: "eth_sendTransaction".to_string(),
@@ -4799,10 +4794,10 @@ mod tests {
         ))
         .expect("owner registration should succeed");
 
-        let err = submit_agent_wallet_request_internal(
+        let err = submit_paw_request_internal(
             owner,
             11,
-            SubmitAgentWalletRequestInput {
+            SubmitPawRequestInput {
                 wallet_id: registration.default_wallet.wallet_id,
                 intent: RequestIntent {
                     method: "eth_sendTransaction".to_string(),
@@ -4823,7 +4818,7 @@ mod tests {
     }
 
     #[test]
-    fn submit_request_allows_linked_agent_wallet_access() {
+    fn submit_request_allows_linked_paw_access() {
         store::reset_for_tests(vec![]);
         store::set_runtime_config(
             RuntimeConfig::from_input(Some(RuntimeConfigInput {
@@ -4873,10 +4868,10 @@ mod tests {
         linked_wallet.agent_principal = Some(wallet_agent);
         store::update_wallet(linked_wallet);
 
-        let submitted = submit_agent_wallet_request_internal(
+        let submitted = submit_paw_request_internal(
             wallet_agent,
             13,
-            SubmitAgentWalletRequestInput {
+            SubmitPawRequestInput {
                 wallet_id: wallet.wallet_id.clone(),
                 intent: RequestIntent {
                     method: "eth_sendTransaction".to_string(),
@@ -4973,10 +4968,10 @@ mod tests {
         )
         .expect("wallet policy binding should succeed");
 
-        let submitted = submit_agent_wallet_request_internal(
+        let submitted = submit_paw_request_internal(
             owner,
             15,
-            SubmitAgentWalletRequestInput {
+            SubmitPawRequestInput {
                 wallet_id: wallet.wallet_id.clone(),
                 intent: RequestIntent {
                     method: "eth_sendTransaction".to_string(),

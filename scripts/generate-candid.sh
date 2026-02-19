@@ -2,7 +2,7 @@
 set -euo pipefail
 
 package_name="${1:-backend}"
-output_did="${2:-agent-wallet.did}"
+output_did="${2:-paw.did}"
 wasm_path="target/wasm32-unknown-unknown/release/${package_name}.wasm"
 
 if ! command -v cargo >/dev/null 2>&1; then

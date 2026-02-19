@@ -52,7 +52,7 @@ export default defineConfig({
   plugins: [
     react(),
     icpBindgen({
-      didFile: "../agent-wallet.did",
+      didFile: "../paw.did",
       outDir: "./src/backend/api",
     }),
   ],

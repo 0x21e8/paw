@@ -5,9 +5,9 @@ mod support;
 use backend::api::dto::{
     ApiResult, BuildSignedEvmTransactionInput, BuildX402PaymentHeaderInput,
     BuildX402PaymentHeaderResponse, GetRequestResponse, ListPendingApprovalsResponse,
-    ListWalletsResponse, PaginationInput, SubmitAgentWalletRequestInput,
-    SubmitTxFinalityCallbackInput, SubmitTxHashCallbackInput, SubmitX402PaymentRequestInput,
-    SubmitX402PaymentResultInput, X402CapabilityInput, X402PaymentFailureSource, X402PaymentResult,
+    ListWalletsResponse, PaginationInput, SubmitPawRequestInput, SubmitTxFinalityCallbackInput,
+    SubmitTxHashCallbackInput, SubmitX402PaymentRequestInput, SubmitX402PaymentResultInput,
+    X402CapabilityInput, X402PaymentFailureSource, X402PaymentResult,
 };
 use backend::config::{FacilitatorCapabilityEntryInput, RuntimeConfigInput};
 use backend::domain::approval::ApprovalDecision;
@@ -74,7 +74,7 @@ impl E2eEnv {
             self.canister_id,
             self.agent,
             self.agent,
-            "agent-wallet",
+            "paw",
         );
         let _binding = bind_wallet_policy(
             &self.pic,
@@ -243,13 +243,13 @@ impl AgentDriver<'_> {
         amount: u128,
         to: &str,
         dedup_key: &str,
-    ) -> ApiResult<backend::api::dto::SubmitAgentWalletRequestResponse> {
+    ) -> ApiResult<backend::api::dto::SubmitPawRequestResponse> {
         update_call(
             &self.env.pic,
             self.env.canister_id,
             self.env.agent,
-            "submit_agent_wallet_request",
-            encode_one(SubmitAgentWalletRequestInput {
+            "submit_paw_request",
+            encode_one(SubmitPawRequestInput {
                 wallet_id: self.wallet_id(),
                 intent: transfer_intent(amount, to),
                 explanation: "e2e request".to_string(),
@@ -285,7 +285,7 @@ impl AgentDriver<'_> {
         payment_required_header: String,
         facilitator_url: &str,
         dedup_key: &str,
-    ) -> ApiResult<backend::api::dto::SubmitAgentWalletRequestResponse> {
+    ) -> ApiResult<backend::api::dto::SubmitPawRequestResponse> {
         update_call(
             &self.env.pic,
             self.env.canister_id,
@@ -1046,12 +1046,12 @@ fn e2e_non_x402_size_limits_use_utf8_byte_boundaries() {
     env.seed_auto_approve_policy_binding();
     let wallet_id = env.agent_driver().wallet_id();
 
-    let ok: ApiResult<backend::api::dto::SubmitAgentWalletRequestResponse> = update_call(
+    let ok: ApiResult<backend::api::dto::SubmitPawRequestResponse> = update_call(
         &env.pic,
         env.canister_id,
         env.agent,
-        "submit_agent_wallet_request",
-        encode_one(SubmitAgentWalletRequestInput {
+        "submit_paw_request",
+        encode_one(SubmitPawRequestInput {
             wallet_id: wallet_id.clone(),
             intent: transfer_intent(1, "0x1111111111111111111111111111111111111111"),
             explanation: "éé".to_string(),
@@ -1064,12 +1064,12 @@ fn e2e_non_x402_size_limits_use_utf8_byte_boundaries() {
         RequestStatus::Approved
     );
 
-    let over_limit: ApiResult<backend::api::dto::SubmitAgentWalletRequestResponse> = update_call(
+    let over_limit: ApiResult<backend::api::dto::SubmitPawRequestResponse> = update_call(
         &env.pic,
         env.canister_id,
         env.agent,
-        "submit_agent_wallet_request",
-        encode_one(SubmitAgentWalletRequestInput {
+        "submit_paw_request",
+        encode_one(SubmitPawRequestInput {
             wallet_id,
             intent: transfer_intent(1, "0x1111111111111111111111111111111111111111"),
             explanation: "ééé".to_string(),

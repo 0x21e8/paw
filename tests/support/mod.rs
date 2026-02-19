@@ -25,7 +25,7 @@ fn shared_pocket_ic_server_url() -> &'static Url {
     static SERVER_URL: OnceLock<Url> = OnceLock::new();
 
     SERVER_URL.get_or_init(|| {
-        if let Some(explicit_url) = std::env::var("AGENT_WALLET_POCKET_IC_SERVER_URL")
+        if let Some(explicit_url) = std::env::var("PAW_POCKET_IC_SERVER_URL")
             .ok()
             .or_else(|| std::env::var("POCKET_IC_SERVER_URL").ok())
         {
@@ -37,16 +37,16 @@ fn shared_pocket_ic_server_url() -> &'static Url {
             });
         }
 
-        let timeout_secs = std::env::var("AGENT_WALLET_POCKET_IC_START_TIMEOUT_SECS")
+        let timeout_secs = std::env::var("PAW_POCKET_IC_START_TIMEOUT_SECS")
             .ok()
             .and_then(|value| value.parse::<u64>().ok())
             .unwrap_or(20);
         let timeout = Duration::from_secs(timeout_secs);
-        let startup_retries = std::env::var("AGENT_WALLET_POCKET_IC_START_RETRIES")
+        let startup_retries = std::env::var("PAW_POCKET_IC_START_RETRIES")
             .ok()
             .and_then(|value| value.parse::<u32>().ok())
             .unwrap_or(4);
-        let ttl_secs = std::env::var("AGENT_WALLET_POCKET_IC_TTL_SECS")
+        let ttl_secs = std::env::var("PAW_POCKET_IC_TTL_SECS")
             .ok()
             .and_then(|value| value.parse::<u64>().ok())
             .unwrap_or(120);
@@ -59,7 +59,7 @@ fn shared_pocket_ic_server_url() -> &'static Url {
 
         if !binary_path.exists() {
             panic!(
-                "PocketIC binary not found at {}. Set AGENT_WALLET_POCKET_IC_SERVER_URL/POCKET_IC_SERVER_URL, set POCKET_IC_BIN, or run a PocketIC-backed test once to download it.",
+                "PocketIC binary not found at {}. Set PAW_POCKET_IC_SERVER_URL/POCKET_IC_SERVER_URL, set POCKET_IC_BIN, or run a PocketIC-backed test once to download it.",
                 binary_path.display()
             );
         }
@@ -67,7 +67,7 @@ fn shared_pocket_ic_server_url() -> &'static Url {
         let mut last_error = String::new();
         for attempt in 1..=startup_retries {
             let port_file = std::env::temp_dir().join(format!(
-                "pocket_ic_agent_wallet_{}_{}.port",
+                "pocket_ic_paw_{}_{}.port",
                 std::process::id(),
                 attempt
             ));

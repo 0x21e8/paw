@@ -509,6 +509,72 @@ test("fetchWithPayment ignores facilitator override when challenge provides allo
   assert.equal(submitted[0].facilitatorUrl, "https://facilitator.allowed");
 });
 
+test("fetchWithPayment normalizes facilitator URLs before allowlist match", async () => {
+  const submitted = [];
+  const engine = new X402PaymentEngine({
+    canisterClient: {
+      async submitX402PaymentRequest(input) {
+        submitted.push(input);
+        return {
+          requestId: "req-8b",
+          status: "Approved",
+          policyDecision: "AutoApprove",
+          policyExplain: {
+            decision: "AutoApprove",
+            evaluatedPolicies: [],
+            matchedRules: [],
+            failedConditions: [],
+            reasonCode: "AUTO",
+          },
+        };
+      },
+      async buildX402PaymentHeader() {
+        return {
+          requestId: "req-8b",
+          status: "SubmittedWithPaymentHeader",
+          paymentHeader: "PAYMENT-SIGNATURE: x402v2:aabbcc",
+        };
+      },
+      async submitX402PaymentResult() {
+        return "PaidAndDelivered";
+      },
+      async pollForApproval() {
+        return "Approved";
+      },
+    },
+    fetchFn: async (url, init) => {
+      if (!init || init.headers === undefined) {
+        return {
+          status: 402,
+          ok: false,
+          headers: new Headers({
+            "Payment-Required": paymentRequiredWithFacilitator("https://facilitator.allowed/"),
+          }),
+        };
+      }
+
+      return {
+        status: 200,
+        ok: true,
+        headers: new Headers({ "X-Payment-Response": "ok" }),
+        text: async () => "ok",
+      };
+    },
+    defaultFacilitatorUrl: "https://facilitator.default",
+    allowedFacilitatorUrls: ["https://facilitator.allowed"],
+    requireChallengeFacilitator: false,
+  });
+
+  const result = await engine.fetchWithPayment(
+    "wallet-1",
+    "https://api.example.com/resource",
+  );
+
+  assert.equal(result.status, 200);
+  assert.equal(submitted.length, 1);
+  assert.equal(submitted[0].facilitatorUrl, "https://facilitator.allowed/");
+});
+
 test("fetchWithPayment rejects untrusted facilitator from challenge", async () => {
   const engine = new X402PaymentEngine({
     canisterClient: {

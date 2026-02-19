@@ -28,6 +28,75 @@ import type {
   WalletInfo,
 } from "./types.js";
 
+export interface WalletBalanceTokenResult {
+  token: string;
+  ok: boolean;
+  balance?: string;
+  reasonCode?: string;
+  message?: string;
+}
+
+export interface WalletBalanceInput {
+  chainId: number;
+  walletId?: string;
+  blockTag?: string;
+  strict?: boolean;
+  rpcUrl: string;
+  rpcHeaders?: Record<string, string>;
+  tokens: string[];
+}
+
+export interface WalletBalanceResult {
+  walletId: string;
+  evmAddress: string;
+  chainId: number;
+  blockTag: string;
+  nativeBalance: string;
+  tokenBalances: WalletBalanceTokenResult[];
+}
+
+function normalizeRpcHeaders(rpcHeaders?: Record<string, string>): Headers {
+  const headers = new Headers(rpcHeaders ?? {});
+  headers.set("Content-Type", "application/json");
+  return headers;
+}
+
+function encodeErc20BalanceOfCall(address: string): string {
+  const selector = "70a08231";
+  const paddedAddress = address.toLowerCase().slice(2).padStart(64, "0");
+  return `0x${selector}${paddedAddress}`;
+}
+
+async function requestJsonRpcResult(
+  rpcUrl: string,
+  input: { method: string; params: unknown[]; headers?: Headers },
+): Promise<string> {
+  const response = await fetch(rpcUrl, {
+    method: "POST",
+    headers: input.headers ?? new Headers({ "Content-Type": "application/json" }),
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: input.method,
+      params: input.params,
+    }),
+  });
+
+  if (!response.ok) {
+    const responseText = await response.text();
+    throw new AgentWalletError(`RPC HTTP ${response.status}: ${responseText}`);
+  }
+
+  const payload = await response.json();
+  if (payload.error) {
+    const code = payload.error.code ?? "unknown";
+    const message = payload.error.message ?? "unknown";
+    throw new AgentWalletError(`RPC error (${code}): ${message}`);
+  }
+
+  return payload.result;
+}
+
 async function defaultActorFactory(input: {
   canisterId: string;
   host: string;
@@ -269,6 +338,71 @@ export class AgentWallet {
   async refreshWalletInfo(): Promise<WalletInfo> {
     this.walletInfo = await this.canisterClient.getWalletInfo();
     return this.walletInfo;
+  }
+
+  async getWalletBalance(input: WalletBalanceInput): Promise<WalletBalanceResult> {
+    const info = await this.getWalletInfo();
+    if (input.walletId && input.walletId !== info.walletId) {
+      throw new Error("wallet balance resolved wallet id does not match --wallet-id");
+    }
+
+    const headers = normalizeRpcHeaders(input.rpcHeaders);
+    const blockTag = input.blockTag ?? "latest";
+    const nativeBalance = await requestJsonRpcResult(input.rpcUrl, {
+      method: "eth_getBalance",
+      params: [info.evmAddress, blockTag],
+      headers,
+    });
+
+    if (typeof nativeBalance !== "string") {
+      throw new Error(`RPC returned non-string native balance: ${typeof nativeBalance}`);
+    }
+
+    const tokenBalances: WalletBalanceTokenResult[] = [];
+    for (const token of input.tokens) {
+      try {
+        const tokenBalance = await requestJsonRpcResult(input.rpcUrl, {
+          method: "eth_call",
+          params: [
+            {
+              to: token,
+              data: encodeErc20BalanceOfCall(info.evmAddress),
+            },
+            blockTag,
+          ],
+          headers,
+        });
+        if (typeof tokenBalance !== "string") {
+          throw new Error(`RPC returned non-string token balance: ${typeof tokenBalance}`);
+        }
+
+        tokenBalances.push({ token, ok: true, balance: tokenBalance });
+      } catch (error) {
+        tokenBalances.push({
+          token,
+          ok: false,
+          reasonCode: "token_balance_read_failed",
+          message: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+
+    const tokenFailures = tokenBalances.filter((entry) => entry.ok === false);
+    if (input.strict && tokenFailures.length > 0) {
+      const error = new Error(`Token balance read failed for ${tokenFailures.length} token(s)`);
+      (error as Error & { reasonCode?: string }).reasonCode = "token_balance_read_failed";
+      (error as Error & { tokenFailures?: unknown[] }).tokenFailures = tokenFailures;
+      throw error;
+    }
+
+    return {
+      walletId: info.walletId,
+      evmAddress: info.evmAddress,
+      chainId: input.chainId,
+      blockTag,
+      nativeBalance,
+      tokenBalances,
+    };
   }
 
   _debugCanisterClient(): AgentWalletCanisterClient {

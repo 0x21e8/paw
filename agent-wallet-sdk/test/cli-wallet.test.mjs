@@ -16,6 +16,74 @@ function createWalletStub(info) {
     async getWalletInfo() {
       return info;
     },
+    async getWalletBalance(input) {
+      const rpcHeaders = new Headers(input.rpcHeaders ?? {});
+      rpcHeaders.set("Content-Type", "application/json");
+      const walletInfo = await this.getWalletInfo();
+
+      const call = async (method, params) => {
+        const response = await globalThis.fetch("https://rpc.example", {
+          method: "POST",
+          headers: rpcHeaders,
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method,
+            params,
+          }),
+        });
+        if (!response.ok) {
+          throw new Error(`RPC HTTP ${response.status}: ${await response.text()}`);
+        }
+
+        const payload = await response.json();
+        if (payload.error) {
+          throw new Error(`RPC error (${payload.error.code ?? "unknown"}): ${payload.error.message}`);
+        }
+
+        if (typeof payload.result !== "string") {
+          throw new Error(`RPC returned non-string ${method === "eth_getBalance" ? "native balance" : "token balance"}: ${typeof payload.result}`);
+        }
+
+        return payload.result;
+      };
+
+      const blockTag = input.blockTag ?? "latest";
+      const nativeBalance = await call("eth_getBalance", [walletInfo.evmAddress, blockTag]);
+      const tokenBalances = [];
+      for (const token of input.tokens) {
+        try {
+          const tokenBalance = await call("eth_call", [
+            { to: token, data: `0x70a08231${walletInfo.evmAddress.slice(2).padStart(64, "0")}` },
+            blockTag,
+          ]);
+          tokenBalances.push({ token, ok: true, balance: tokenBalance });
+        } catch (error) {
+          tokenBalances.push({
+            token,
+            ok: false,
+            reasonCode: "token_balance_read_failed",
+            message: error.message,
+          });
+        }
+      }
+
+      const tokenFailures = tokenBalances.filter((entry) => entry.ok === false);
+      if (input.strict && tokenFailures.length > 0) {
+        const error = new Error(`Token balance read failed for ${tokenFailures.length} token(s)`);
+        error.reasonCode = "token_balance_read_failed";
+        throw error;
+      }
+
+      return {
+        walletId: walletInfo.walletId,
+        evmAddress: walletInfo.evmAddress,
+        chainId: input.chainId,
+        blockTag,
+        nativeBalance,
+        tokenBalances,
+      };
+    },
     _debugCanisterClient() {
       return {};
     },

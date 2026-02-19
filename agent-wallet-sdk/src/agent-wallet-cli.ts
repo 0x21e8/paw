@@ -1906,69 +1906,15 @@ async function waitForRequestState(policyClient, requestId, runtime) {
 }
 
 async function runWalletBalance(wallet, input) {
-  const info = await wallet.getWalletInfo();
-  if (input.walletId && input.walletId !== info.walletId) {
-    throw new Error("wallet balance resolved wallet id does not match --wallet-id");
-  }
-
-  const provider = createJsonRpcProvider(input.rpcUrl, input.rpcHeaders);
-  const nativeBalance = await provider.request({
-    method: "eth_getBalance",
-    params: [info.evmAddress, input.blockTag],
-  });
-  if (typeof nativeBalance !== "string") {
-    throw new Error(`RPC returned non-string native balance: ${typeof nativeBalance}`);
-  }
-
-  const tokenBalances = [];
-  for (const token of input.tokens) {
-    try {
-      const tokenBalance = await provider.request({
-        method: "eth_call",
-        params: [
-          {
-            to: token,
-            data: encodeErc20BalanceOfCall(info.evmAddress),
-          },
-          input.blockTag,
-        ],
-      });
-
-      if (typeof tokenBalance !== "string") {
-        throw new Error(`RPC returned non-string token balance: ${typeof tokenBalance}`);
-      }
-
-      tokenBalances.push({
-        token,
-        ok: true,
-        balance: tokenBalance,
-      });
-    } catch (error) {
-      tokenBalances.push({
-        token,
-        ok: false,
-        reasonCode: "token_balance_read_failed",
-        message: normalizeErrorMessage(error),
-      });
-    }
-  }
-
-  const tokenFailures = tokenBalances.filter((entry) => entry.ok === false);
-  if (input.strict && tokenFailures.length > 0) {
-    const error = new Error(`Token balance read failed for ${tokenFailures.length} token(s)`);
-    error.reasonCode = "token_balance_read_failed";
-    error.tokenFailures = tokenFailures;
-    throw error;
-  }
-
-  return {
-    walletId: info.walletId,
-    evmAddress: info.evmAddress,
+  return wallet.getWalletBalance({
     chainId: input.chainId,
+    walletId: input.walletId,
     blockTag: input.blockTag,
-    nativeBalance,
-    tokenBalances,
-  };
+    strict: input.strict,
+    rpcUrl: input.rpcUrl,
+    rpcHeaders: input.rpcHeaders,
+    tokens: input.tokens,
+  });
 }
 
 async function runRequestGet(policyClient, wallet, runtime, input) {

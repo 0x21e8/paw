@@ -26,6 +26,19 @@ function policyExplainFixture() {
   };
 }
 
+function createJsonRpcResponse(payload, status = 200) {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    async json() {
+      return payload;
+    },
+    async text() {
+      return JSON.stringify(payload);
+    },
+  };
+}
+
 test("send delegates to EVM action transfer adapter", async () => {
   const calls = [];
   const expected = {
@@ -218,5 +231,126 @@ test("executeRequest rejects mismatched broadcast hash", async () => {
         maxPriorityFeePerGas: "100000000"
       }),
     /Broadcast tx hash mismatch/
+  );
+});
+
+test("getWalletBalance returns native and token balances with itemized token failures", async () => {
+  const tokenOk = "0x2222222222222222222222222222222222222222";
+  const tokenFail = "0x3333333333333333333333333333333333333333";
+  const calls = [];
+  const wallet = makeWallet();
+  const originalFetch = globalThis.fetch;
+
+  try {
+    globalThis.fetch = async (_url, init) => {
+      const payload = JSON.parse(init.body);
+      calls.push(payload);
+
+      if (payload.method === "eth_getBalance") {
+        return createJsonRpcResponse({ jsonrpc: "2.0", id: payload.id, result: "0x64" });
+      }
+
+      if (payload.method === "eth_call" && payload.params[0]?.to?.toLowerCase() === tokenOk) {
+        return createJsonRpcResponse({ jsonrpc: "2.0", id: payload.id, result: "0x05" });
+      }
+
+      return createJsonRpcResponse({
+        jsonrpc: "2.0",
+        id: payload.id,
+        error: {
+          code: 3,
+          message: "execution reverted",
+        },
+      });
+    };
+
+    const result = await wallet.getWalletBalance({
+      chainId: 8453,
+      rpcUrl: "https://rpc.example",
+      tokens: [tokenOk, tokenFail],
+      strict: false,
+      blockTag: "safe",
+    });
+
+    assert.equal(result.walletId, "wallet-1");
+    assert.equal(result.evmAddress, "0x1111111111111111111111111111111111111111");
+    assert.equal(result.chainId, 8453);
+    assert.deepEqual(result.tokenBalances, [
+      {
+        token: tokenOk,
+        ok: true,
+        balance: "0x05",
+      },
+      {
+        token: tokenFail,
+        ok: false,
+        reasonCode: "token_balance_read_failed",
+        message: "RPC error (3): execution reverted",
+      },
+    ]);
+
+    assert.equal(result.nativeBalance, "0x64");
+    assert.equal(calls[0].method, "eth_getBalance");
+    assert.equal(calls[1].method, "eth_call");
+    assert.equal(calls[2].method, "eth_call");
+    assert.equal(result.blockTag, "safe");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("getWalletBalance strict mode throws on token read failures", async () => {
+  const tokenFail = "0x3333333333333333333333333333333333333333";
+  const wallet = makeWallet();
+  const originalFetch = globalThis.fetch;
+
+  try {
+    globalThis.fetch = async (_url, init) => {
+      const payload = JSON.parse(init.body);
+      if (payload.method === "eth_getBalance") {
+        return createJsonRpcResponse({ jsonrpc: "2.0", id: payload.id, result: "0x64" });
+      }
+
+      return createJsonRpcResponse({
+        jsonrpc: "2.0",
+        id: payload.id,
+        error: {
+          code: 3,
+          message: "execution reverted",
+        },
+      });
+    };
+
+    await assert.rejects(
+      () =>
+        wallet.getWalletBalance({
+          chainId: 8453,
+          rpcUrl: "https://rpc.example",
+          tokens: [tokenFail],
+          strict: true,
+        }),
+      (error) => {
+        assert.equal(error.reasonCode, "token_balance_read_failed");
+        assert.equal(error.message, "Token balance read failed for 1 token(s)");
+        return true;
+      },
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("getWalletBalance resolves wallet id mismatch by throwing", async () => {
+  const wallet = makeWallet();
+
+  await assert.rejects(
+    () =>
+      wallet.getWalletBalance({
+        chainId: 8453,
+        rpcUrl: "https://rpc.example",
+        tokens: [],
+        walletId: "other-wallet",
+      }),
+    /wallet balance resolved wallet id does not match --wallet-id/i,
   );
 });

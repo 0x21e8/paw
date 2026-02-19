@@ -66,6 +66,16 @@ test("agent-facing CLI rejects removed policy commands", () => {
       expectedCommand: "policy",
       expectedMessage: /Unknown command: policy/i,
     },
+    {
+      args: ["approval"],
+      expectedCommand: "approval",
+      expectedMessage: /Unknown command: approval/i,
+    },
+    {
+      args: ["approval", "decide"],
+      expectedCommand: "approval",
+      expectedMessage: /Unknown command: approval/i,
+    },
   ];
 
   for (const command of legacyCommands) {

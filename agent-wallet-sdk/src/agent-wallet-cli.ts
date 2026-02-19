@@ -208,6 +208,17 @@ function parsePolicyChangeDecision(value, flagName) {
   );
 }
 
+const POLICY_GOVERNANCE_PROFILES = Object.freeze(["ic", "operator", "governance"]);
+
+function assertPolicyMutationProfile(contextCommand, runtime) {
+  const profile = String(runtime?.profile ?? GLOBAL_DEFAULTS.profile).toLowerCase();
+  if (!POLICY_GOVERNANCE_PROFILES.includes(profile)) {
+    throw new Error(
+      `${contextCommand} requires an operator/governance profile.`,
+    );
+  }
+}
+
 function parseLongOptionToken(token) {
   const optionToken = token.slice(2);
   const equalIndex = optionToken.indexOf("=");
@@ -2458,7 +2469,9 @@ async function runAuthClaim(sdk, argv, runtime) {
   }
 }
 
-async function runCreatePolicy(policyClient, argv) {
+async function runCreatePolicy(policyClient, runtime, argv) {
+  assertPolicyMutationProfile("policy create", runtime);
+
   const { values } = parseArgs({
     args: argv,
     options: {
@@ -2508,7 +2521,9 @@ async function runSimulatePolicy(policyClient, argv) {
   return result;
 }
 
-async function runPolicyChangeSubmit(policyClient, argv) {
+async function runPolicyChangeSubmit(policyClient, runtime, argv) {
+  assertPolicyMutationProfile("policy change-submit", runtime);
+
   const { values } = parseArgs({
     args: argv,
     options: {
@@ -2543,7 +2558,9 @@ async function runPolicyChangeSubmit(policyClient, argv) {
   return result;
 }
 
-async function runPolicyChangeDecide(policyClient, argv) {
+async function runPolicyChangeDecide(policyClient, runtime, argv) {
+  assertPolicyMutationProfile("policy change-decide", runtime);
+
   const { values } = parseArgs({
     args: argv,
     options: {
@@ -2671,7 +2688,7 @@ export async function runCliWithRuntime(commandArgv, runtime, options = {}) {
     if (policySubcommand === "create") {
       return {
         command: resolveCommandId(command, policySubcommand),
-        result: await runCreatePolicy(policyClient, policyArgs),
+        result: await runCreatePolicy(policyClient, runtime, policyArgs),
       };
     }
 
@@ -2685,14 +2702,14 @@ export async function runCliWithRuntime(commandArgv, runtime, options = {}) {
     if (policySubcommand === "change-submit") {
       return {
         command: resolveCommandId(command, policySubcommand),
-        result: await runPolicyChangeSubmit(policyClient, policyArgs),
+        result: await runPolicyChangeSubmit(policyClient, runtime, policyArgs),
       };
     }
 
     if (policySubcommand === "change-decide") {
       return {
         command: resolveCommandId(command, policySubcommand),
-        result: await runPolicyChangeDecide(policyClient, policyArgs),
+        result: await runPolicyChangeDecide(policyClient, runtime, policyArgs),
       };
     }
   }

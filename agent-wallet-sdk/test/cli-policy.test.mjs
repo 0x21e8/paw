@@ -52,6 +52,7 @@ function createSdkStub(policyClient) {
 
 test("policy create runs through createPolicy", async () => {
   const policyClient = createPolicyCommandsStub();
+  const runtime = { ...BASE_RUNTIME, profile: "ic" };
   const result = await runCliWithRuntime(
     [
       "policy",
@@ -63,7 +64,7 @@ test("policy create runs through createPolicy", async () => {
       "--spec",
       '{"rules":[],"condition_sets":[],"aggregations":[]}',
     ],
-    BASE_RUNTIME,
+    runtime,
     {
       loadSdk: async () => createSdkStub(policyClient),
     },
@@ -84,6 +85,32 @@ test("policy create runs through createPolicy", async () => {
   ]);
 });
 
+test("policy create is denied on non-governance profile", async () => {
+  const policyClient = createPolicyCommandsStub();
+  const runtime = { ...BASE_RUNTIME, profile: "agent" };
+
+  await assert.rejects(
+    () =>
+      runCliWithRuntime(
+        [
+          "policy",
+          "create",
+          "--owner-id",
+          "owner-1",
+          "--chain-type",
+          "Evm",
+          "--spec",
+          '{"rules":[],"condition_sets":[],"aggregations":[]}',
+        ],
+        runtime,
+        {
+          loadSdk: async () => createSdkStub(policyClient),
+        },
+      ),
+    /requires an operator\/governance profile/i,
+  );
+});
+
 test("policy simulate parses method and intent", async () => {
   const policyClient = createPolicyCommandsStub();
   const result = await runCliWithRuntime(
@@ -98,6 +125,37 @@ test("policy simulate parses method and intent", async () => {
       '{"chainId":1}',
     ],
     BASE_RUNTIME,
+    {
+      loadSdk: async () => createSdkStub(policyClient),
+    },
+  );
+
+  assert.equal(result.command, "policy.simulate");
+  assert.deepEqual(result.result.input, {
+    policyIds: ["p1", "p2"],
+    method: "transfer",
+    intent: {
+      chainId: 1,
+    },
+  });
+});
+
+test("policy simulate is allowed on non-governance profile", async () => {
+  const policyClient = createPolicyCommandsStub();
+  const runtime = { ...BASE_RUNTIME, profile: "agent" };
+
+  const result = await runCliWithRuntime(
+    [
+      "policy",
+      "simulate",
+      "--policy-ids",
+      "p1,p2",
+      "--method",
+      "transfer",
+      "--intent",
+      '{"chainId":1}',
+    ],
+    runtime,
     {
       loadSdk: async () => createSdkStub(policyClient),
     },
@@ -150,6 +208,34 @@ test("policy change-submit validates and routes to submitPolicyChange", async ()
   ]);
 });
 
+test("policy change-submit is denied on non-governance profile", async () => {
+  const policyClient = createPolicyCommandsStub();
+  const runtime = { ...BASE_RUNTIME, profile: "agent" };
+
+  await assert.rejects(
+    () =>
+      runCliWithRuntime(
+        [
+          "policy",
+          "change-submit",
+          "--policy-id",
+          "pol-1",
+          "--base-version",
+          "2",
+          "--proposed-spec",
+          '{"rules":[],"condition_sets":[],"aggregations":[]}',
+          "--explanation",
+          "raise spend cap",
+        ],
+        runtime,
+        {
+          loadSdk: async () => createSdkStub(policyClient),
+        },
+      ),
+    /requires an operator\/governance profile/i,
+  );
+});
+
 test("policy change-decide routes to approvePolicyChange", async () => {
   const policyClient = createPolicyCommandsStub();
   const result = await runCliWithRuntime(
@@ -173,6 +259,30 @@ test("policy change-decide routes to approvePolicyChange", async () => {
     changeId: "chg-1",
     decision: "Approve",
   });
+});
+
+test("policy change-decide is denied on non-governance profile", async () => {
+  const policyClient = createPolicyCommandsStub();
+  const runtime = { ...BASE_RUNTIME, profile: "agent" };
+
+  await assert.rejects(
+    () =>
+      runCliWithRuntime(
+        [
+          "policy",
+          "change-decide",
+          "--change-id",
+          "chg-1",
+          "--decision",
+          "approve",
+        ],
+        runtime,
+        {
+          loadSdk: async () => createSdkStub(policyClient),
+        },
+      ),
+    /requires an operator\/governance profile/i,
+  );
 });
 
 test("policy change-decide rejects invalid decision", async () => {

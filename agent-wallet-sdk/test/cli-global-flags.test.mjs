@@ -202,12 +202,11 @@ test("trace id can be set via global flag", () => {
   const result = runCanonicalCli([
     "--trace-id",
     "trc_fixed",
-    "draft",
-    "--text",
-    "allow transfers up to 1 ether to 0x1111111111111111111111111111111111111111",
+    "wallet",
+    "show",
   ]);
 
-  assert.equal(result.status, CLI_EXIT_CODES.success);
-  const envelope = JSON.parse(result.stdout.trim());
+  assert.equal(result.status, CLI_EXIT_CODES.usageValidation);
+  const envelope = JSON.parse(result.stderr.trim());
   assert.equal(envelope.traceId, "trc_fixed");
 });

@@ -112,7 +112,7 @@ test("wrapper shims preserve no-arg usage parity with canonical CLI", () => {
   }
 });
 
-test("wrapper shims preserve draft command parity with canonical CLI", () => {
+test("wrapper shims preserve legacy command parity with canonical CLI", () => {
   const args = [
     "draft",
     "--text",

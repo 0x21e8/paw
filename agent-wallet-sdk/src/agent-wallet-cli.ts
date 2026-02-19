@@ -581,10 +581,6 @@ async function loadCommandContext(command, runtime, options = {}) {
   const loadSdkFn = options.loadSdk ?? loadSdk;
   const sdk = await loadSdkFn();
 
-  if (command === "draft") {
-    return { sdk };
-  }
-
   const wallet = await sdk.AgentWallet.create(buildWalletConfig(runtime));
   return {
     sdk,
@@ -796,11 +792,8 @@ function resolveCommandId(rawCommand, rawSubcommand) {
     "sign-tx": "tx.sign",
     "send-raw": "tx.send-raw",
     info: "wallet.show",
-    draft: "policy.draft",
     create: "policy.create",
     simulate: "policy.simulate",
-    activate: "policy.activate",
-    bind: "policy.bind",
   };
 
   return commandMap[rawCommand] ?? rawCommand;
@@ -2420,25 +2413,6 @@ async function runAuthClaim(sdk, argv, runtime) {
   }
 }
 
-async function runDraft(sdk, argv) {
-  const { values } = parseArgs({
-    args: argv,
-    options: {
-      text: { type: "string" },
-    },
-  });
-
-  if (!values.text) {
-    throw new Error("draft requires --text");
-  }
-
-  if (typeof sdk.draftPolicyFromNaturalLanguage !== "function") {
-    throw new Error("SDK does not expose draftPolicyFromNaturalLanguage");
-  }
-
-  return sdk.draftPolicyFromNaturalLanguage(values.text);
-}
-
 async function runCreatePolicy(policyClient, argv) {
   const { values } = parseArgs({
     args: argv,
@@ -2489,44 +2463,6 @@ async function runSimulatePolicy(policyClient, argv) {
   return result;
 }
 
-async function runActivatePolicy(policyClient, argv) {
-  const { values } = parseArgs({
-    args: argv,
-    options: {
-      "policy-id": { type: "string" },
-    },
-  });
-
-  if (!values["policy-id"]) {
-    throw new Error("activate requires --policy-id");
-  }
-
-  const result = await policyClient.activatePolicy(values["policy-id"]);
-  return result;
-}
-
-async function runBindPolicy(policyClient, argv) {
-  const { values } = parseArgs({
-    args: argv,
-    options: {
-      "wallet-id": { type: "string" },
-      "policy-ids": { type: "string" },
-    },
-  });
-
-  if (!values["wallet-id"]) {
-    throw new Error("bind requires --wallet-id");
-  }
-
-  const policyIds = parsePolicyIdsInput(values["policy-ids"], { required: false });
-  const result = await policyClient.setWalletPolicyBinding({
-    walletId: values["wallet-id"],
-    policyIds,
-  });
-
-  return result;
-}
-
 export async function runCli(argv = process.argv.slice(2)) {
   const resolvedRuntime = await resolveCliRuntime(argv);
   return runCliWithRuntime(resolvedRuntime.commandArgv, resolvedRuntime.runtime);
@@ -2545,11 +2481,8 @@ const SUPPORTED_COMMANDS = new Set([
   "send-raw",
   "request",
   "info",
-  "draft",
   "create",
   "simulate",
-  "activate",
-  "bind",
 ]);
 
 export async function runCliWithRuntime(commandArgv, runtime, options = {}) {
@@ -2557,7 +2490,7 @@ export async function runCliWithRuntime(commandArgv, runtime, options = {}) {
   const args = commandArgv.slice(1);
   if (!command) {
     throw new Error(
-      "Usage: agent-wallet-cli.mjs <auth claim|auth status|wallet show|wallet balance|x402 pay|send|transfer|approve|call|tx submit-network|tx sign|tx send-raw|tx callback-hash|tx callback-finality|request list|get|wait|resume|info|draft|simulate|create|activate|bind> [options]",
+      "Usage: agent-wallet-cli.mjs <auth claim|auth status|wallet show|wallet balance|x402 pay|send|transfer|approve|call|tx submit-network|tx sign|tx send-raw|tx callback-hash|tx callback-finality|request list|get|wait|resume|info|simulate|create> [options]",
     );
   }
 
@@ -2741,17 +2674,6 @@ export async function runCliWithRuntime(commandArgv, runtime, options = {}) {
     throw new Error(`Unknown command: ${command}`);
   }
 
-  if (command === "draft") {
-    const context = await loadCommandContext(command, runtime, {
-      loadSdk: options.loadSdk,
-    });
-
-    return {
-      command: resolveCommandId(command),
-      result: await runDraft(context.sdk, args),
-    };
-  }
-
   const context = await loadCommandContext(command, runtime, {
     loadSdk: options.loadSdk,
   });
@@ -2811,20 +2733,6 @@ export async function runCliWithRuntime(commandArgv, runtime, options = {}) {
     return {
       command: resolveCommandId(command),
       result: await runSimulatePolicy(policyClient, args),
-    };
-  }
-
-  if (command === "activate") {
-    return {
-      command: resolveCommandId(command),
-      result: await runActivatePolicy(policyClient, args),
-    };
-  }
-
-  if (command === "bind") {
-    return {
-      command: resolveCommandId(command),
-      result: await runBindPolicy(policyClient, args),
     };
   }
 

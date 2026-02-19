@@ -80,6 +80,16 @@ Out-of-scope for agent-facing CLI commands:
 
 Run the binary via the package install path or via the thin wrapper scripts under `skills/agent-wallet`.
 
+## Invocation policy
+
+- Production/autonomous runners must use a pinned installed binary.
+  - `npm install -g @agent-wallet/sdk@<exact-version>`
+  - `agent-wallet ...`
+- `npx` is dev/bootstrap-only and must be pinned to an exact version.
+  - `npx @agent-wallet/sdk@<exact-version> agent-wallet ...`
+  - `npx -y @agent-wallet/sdk@<exact-version> ...` is preferred for non-interactive CI.
+- Avoid floating installs in automation (for example, plain `npx @agent-wallet/sdk` without `@<version>`).
+
 ## Skill
 
 - `skill/SKILL.md`

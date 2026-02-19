@@ -26,6 +26,23 @@
 
 This project uses `icp-cli` as the default canister toolchain.
 
+## Agent CLI Distribution Policy
+
+- Production/autonomous agents must execute a preinstalled, pinned `agent-wallet` binary.
+  - Install: `npm install -g @agent-wallet/sdk@<exact-version>`
+  - Run: `agent-wallet ...`
+- `npx` may be used only for dev/bootstrap and must be version-pinned.
+  - `npx -y @agent-wallet/sdk@<exact-version> agent-wallet ...`
+- Do not allow floating `npx @agent-wallet/sdk` without `@<exact-version>` in CI, scripts, or unattended agents.
+- CI/CI-like runners should use an explicit install step (or repository lockfile with deterministic resolution) and invoke `agent-wallet` by name from `PATH`.
+
+Example CI invocation pattern:
+
+```bash
+npm ci
+npx -y @agent-wallet/sdk@$(node -p "require('./agent-wallet-sdk/package.json').version") agent-wallet --version
+```
+
 ### Prerequisites
 
 - Rust toolchain with `wasm32-unknown-unknown` target.

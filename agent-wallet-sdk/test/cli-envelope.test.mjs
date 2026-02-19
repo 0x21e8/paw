@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { cp, mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -12,6 +14,11 @@ import {
 const testDir = path.dirname(fileURLToPath(import.meta.url));
 const sdkRoot = path.resolve(testDir, "..");
 const canonicalCliPath = path.join(sdkRoot, "dist/src/agent-wallet-cli.js");
+const defaultMockWalletInfo = Object.freeze({
+  principal: "w7x7r-cok77-xa",
+  walletId: "wallet-1",
+  evmAddress: "0x1111111111111111111111111111111111111111",
+});
 
 function runCanonicalCli(args = [], extraEnv = {}) {
   return spawnSync(process.execPath, [canonicalCliPath, ...args], {
@@ -22,6 +29,72 @@ function runCanonicalCli(args = [], extraEnv = {}) {
       ...extraEnv,
     },
   });
+}
+
+async function runCanonicalCliWithMockSdk(args = [], extraEnv = {}) {
+  const tempRoot = await mkdtemp(path.join(os.tmpdir(), "agent-wallet-cli-mock-sdk-"));
+  const tempDistRoot = path.join(tempRoot, "agent-wallet-sdk", "dist");
+  const tempCliPath = path.join(tempDistRoot, "src", "agent-wallet-cli.js");
+  const mockSdkRoot = path.join(tempDistRoot, "src", "node_modules", "@agent-wallet", "sdk");
+
+  try {
+    await cp(path.join(sdkRoot, "dist"), tempDistRoot, { recursive: true });
+
+    const indexPath = path.join(mockSdkRoot, "index.mjs");
+    const packagePath = path.join(mockSdkRoot, "package.json");
+    const packageJson = JSON.stringify(
+      {
+        name: "@agent-wallet/sdk",
+        version: "0.1.0-test",
+        type: "module",
+        exports: {
+          ".": "./index.mjs",
+        },
+      },
+      null,
+      2,
+    );
+    const indexJs = `
+export const AgentWallet = {
+  async create() {
+    return {
+      async getWalletInfo() {
+        return ${JSON.stringify(defaultMockWalletInfo)};
+      },
+      _debugCanisterClient() {
+        return {};
+      },
+    };
+  }
+};
+
+export function parseInviteUrl() {
+  return {
+    inviteId: "inv-1",
+    inviteSecret: "secret-1",
+    canisterId: "ryjl3-tyaaa-aaaaa-aaaba-cai",
+  };
+}
+`;
+
+    await mkdir(mockSdkRoot, { recursive: true });
+    await writeFile(packagePath, packageJson, "utf8");
+    await writeFile(indexPath, indexJs, "utf8");
+
+    const result = spawnSync(process.execPath, [tempCliPath, ...args], {
+      cwd: sdkRoot,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        NODE_PATH: path.join(tempRoot, "node_modules"),
+        ...extraEnv,
+      },
+    });
+
+    return result;
+  } finally {
+    await rm(tempRoot, { recursive: true, force: true });
+  }
 }
 
 function parseSingleJsonLine(text, label) {
@@ -51,6 +124,46 @@ test("canonical CLI writes JSON error envelope to stderr", () => {
   assert.equal(typeof envelope.error.category, "string");
   assert.equal(typeof envelope.error.message, "string");
   assert.equal(typeof envelope.error.retryable, "boolean");
+});
+
+test("canonical CLI success uses stable stdout envelope and no stderr", async () => {
+  const result = await runCanonicalCliWithMockSdk([
+    "--trace-id",
+    "trc_contract_success",
+    "wallet",
+    "show",
+    "--chain-id",
+    "8453",
+  ]);
+
+  assert.equal(result.status, CLI_EXIT_CODES.success);
+  assert.equal(result.stderr, "");
+
+  const envelope = parseSingleJsonLine(result.stdout, "stdout");
+  assertCommonEnvelopeFields(envelope, true, "wallet.show");
+  assert.equal(envelope.traceId, "trc_contract_success");
+  assert.deepEqual(envelope.result, {
+    chainId: 8453,
+    walletId: defaultMockWalletInfo.walletId,
+    evmAddress: defaultMockWalletInfo.evmAddress,
+  });
+});
+
+test("canonical CLI maps parse-time reason code into deterministic stderr envelope", () => {
+  const result = runCanonicalCli([
+    "wallet",
+    "balance",
+    "--chain-id",
+    "8453",
+  ]);
+
+  assert.equal(result.status, CLI_EXIT_CODES.configBootstrap);
+  const envelope = parseSingleJsonLine(result.stderr, "stderr");
+  assertCommonEnvelopeFields(envelope, false, "wallet.balance");
+  assert.equal(envelope.reasonCode, "rpc_missing_for_chain");
+  assert.equal(envelope.error.category, "transport");
+  assert.equal(envelope.error.retryable, false);
+  assert.equal(envelope.error.message, "Missing RPC URL for chain 8453");
 });
 
 test("agent-facing CLI rejects removed policy commands", () => {

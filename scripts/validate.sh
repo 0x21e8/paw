@@ -282,7 +282,7 @@ run_frontend_tests() {
 
 run_frontend_build() {
   log "running frontend build"
-  npm --prefix frontend build
+  npm --prefix frontend run build
 }
 
 run_sdk_tests() {
